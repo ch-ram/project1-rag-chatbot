@@ -67,25 +67,21 @@ Standalone Question:
 # Prompt Templates
 # ==================================================
 def get_rag_prompt() -> ChatPromptTemplate:
-    return (
-        ChatPromptTemplate.from_messages(
-            [
-                (
-                    "system",
-                    RAG_SYSTEM_PROMPT,
-                ),
-
-                MessagesPlaceholder(
-                    variable_name="chat_history",
-                    optional=True,
-                ),
-
-                (
-                    "human",
-                    "{question}",
-                ),
-            ]
-        )
+    return ChatPromptTemplate.from_messages(
+        [
+            (
+                "system",
+                RAG_SYSTEM_PROMPT,
+            ),
+            MessagesPlaceholder(
+                variable_name="chat_history",
+                optional=True,
+            ),
+            (
+                "human",
+                "{question}",
+            ),
+        ]
     )
 
 
@@ -108,33 +104,24 @@ but return ONLY the final answer.
 """
     )
 
-    return (
-        ChatPromptTemplate.from_messages(
-            [
-                (
-                    "system",
-                    cot_system,
-                ),
-
-                MessagesPlaceholder(
-                    variable_name="chat_history",
-                    optional=True,
-                ),
-
-                (
-                    "human",
-                    "{question}",
-                ),
-            ]
-        )
+    return ChatPromptTemplate.from_messages(
+        [
+            (
+                "system",
+                cot_system,
+            ),
+            MessagesPlaceholder(
+                variable_name="chat_history",
+                optional=True,
+            ),
+            (
+                "human",
+                "{question}",
+            ),
+        ]
     )
 
 
-def get_condense_question_prompt(
-) -> ChatPromptTemplate:
+def get_condense_question_prompt() -> ChatPromptTemplate:
 
-    return (
-        ChatPromptTemplate.from_template(
-            CONDENSED_QUESTION_PROMPT
-        )
-    )
+    return ChatPromptTemplate.from_template(CONDENSED_QUESTION_PROMPT)

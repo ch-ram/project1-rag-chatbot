@@ -2,6 +2,7 @@
 Production-grade structured logging with structlog.
 Outputs JSON in production, colored console in development.
 """
+
 from __future__ import annotations
 
 import logging

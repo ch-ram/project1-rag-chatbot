@@ -1,78 +1,154 @@
 # Project 1: Document Q&A RAG Chatbot
 
-> Production-grade Retrieval-Augmented Generation chatbot using LangChain, OpenAI, and FAISS.
+A Docker-based Retrieval-Augmented Generation chatbot using
+FastAPI, LangChain, Ollama, FAISS, BM25 and FlashRank.
 
 ## Architecture
 
-```
-┌──────────────┐    ┌──────────────┐    ┌──────────────┐    ┌──────────────┐
-│   Frontend   │───▶│   FastAPI    │───▶│  RAG Engine  │───▶│   OpenAI     │
-│  (Streamlit) │    │   Gateway    │    │  (LangChain) │    │   GPT-4o     │
-└──────────────┘    └──────────────┘    └──────┬───────┘    └──────────────┘
-                                               │
-                    ┌──────────────┐    ┌──────▼───────┐
-                    │  Document    │───▶│    FAISS      │
-                    │  Ingestion   │    │  Vector Store │
-                    │  Pipeline    │    └──────────────┘
-                    └──────────────┘
-```
+User / Frontend
+    |
+FastAPI (Docker)
+    |
+Hybrid Retrieval (FAISS + BM25)
+    |
+FlashRank Reranking
+    |
+LangChain RAG Pipeline
+    |
+Ollama (Host Machine)
 
-## Key Features
+Redis runs as a separate Docker service.
+Documents and FAISS indexes are stored in persistent local data directories.
 
-- **Multi-format ingestion**: PDF, DOCX, TXT, Markdown, HTML
-- **Chunking strategies**: Recursive, Semantic, Sentence-based
-- **Hybrid retrieval**: Dense (FAISS) + Sparse (BM25) + Re-ranking
-- **Prompt engineering**: System prompts, few-shot, chain-of-thought
-- **Streaming responses**: Token-by-token SSE streaming
-- **Conversation memory**: Sliding window + summary memory
-- **Evaluation**: RAGAS metrics (faithfulness, relevance, context recall)
-- **Observability**: LangSmith tracing, structured logging
+## Features
 
-## Tech Stack
+- Multi-format document ingestion and OCR support
+- Hybrid semantic and keyword retrieval
+- FlashRank reranking
+- Document-grounded question answering
+- Original uploaded filename preservation
+- Server-Sent Events streaming
+- Conversation memory
+- Persistent FAISS storage
+- Structured logging
+- Automated unit and regression tests
 
-| Component | Technology |
-|-----------|------------|
-| LLM | OpenAI GPT-4o / GPT-4o-mini |
-| Embeddings | text-embedding-3-large (3072d) |
-| Vector Store | FAISS (IVFFlat + HNSW) |
-| Framework | LangChain 0.3+ |
-| API | FastAPI + Uvicorn |
-| Frontend | Streamlit |
-| Testing | pytest + RAGAS |
-| CI/CD | GitHub Actions |
-| Containerization | Docker + Docker Compose |
+## Prerequisites
 
-## Quick Start
+- Git
+- Docker Desktop with Docker Compose
+- Ollama installed on the host machine
+- Sufficient RAM and disk space for the Docker image and local models
 
-```bash
-cp configs/dev/.env.dev .env
-pip install -r requirements.txt
-python -m src.ingestion.pipeline --input-dir ./data/documents
-python -m src.api.main
-```
+Python 3.12 is used inside the application container.
+
+## Local Models
+
+Run these commands on Windows or macOS:
+
+    ollama pull llama3.2:3b
+    ollama pull nomic-embed-text
+    ollama list
+
+Ensure Ollama is running before starting the application.
+
+## Windows Setup (PowerShell)
+
+From the project root:
+
+    if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+
+    docker compose --env-file .env -p rag-dev -f docker/docker-compose.yml up -d --build app redis
+
+## macOS Setup (Terminal)
+
+From the project root:
+
+    test -f .env || cp .env.example .env
+
+    docker compose --env-file .env -p rag-dev -f docker/docker-compose.yml up -d --build app redis
+
+The first build may take considerable time because of the ML dependencies.
+
+## API Access
+
+- Health: http://localhost:8000/health
+- Swagger UI: http://localhost:8000/docs
+
+Check the application's health:
+
+    curl http://localhost:8000/health
+
+On Windows PowerShell, use curl.exe if required.
+
+## API Endpoints
+
+| Method | Endpoint | Purpose |
+|--------|----------|---------|
+| GET | /health | Application health |
+| POST | /api/v1/query | Question answering |
+| POST | /api/v1/query/stream | Streaming responses |
+| POST | /api/v1/upload | Document upload |
+| POST | /api/v1/ingest | Document ingestion |
+| DELETE | /api/v1/sessions/{session_id} | Clear conversation |
+
+Use Swagger UI to upload a document and submit a question.
+A fresh installation requires documents to be ingested before
+document-based retrieval can be validated.
+
+## Development Workflow
+
+1. Clone the repository and switch to the assigned branch.
+2. Create a local .env from .env.example.
+3. Download the required Ollama models.
+4. Build and start the Docker services.
+5. Verify API health and upload a test document.
+6. Run automated tests.
+7. Commit changes on a feature branch.
+8. Open a pull request targeting develop.
+9. Complete CI validation and code review before merging.
+
+## Data and Secret Management
+
+Do not commit:
+
+- Local .env files
+- API keys or credentials
+- Python virtual environments
+- Generated FAISS indexes
+- Model caches
+- Local backups
+
+Each contributor maintains their own local document index.
 
 ## Project Structure
 
-```
-project1-rag-chatbot/
-├── src/
-│   ├── ingestion/          # Document loading, chunking, embedding
-│   ├── retrieval/          # FAISS, BM25, hybrid retriever, re-ranker
-│   ├── generation/         # Prompt templates, LLM chains, memory
-│   ├── api/                # FastAPI endpoints, middleware, SSE
-│   └── utils/              # Logging, config, helpers
-├── configs/
-│   ├── dev/                # Dev environment config
-│   ├── qa/                 # QA environment config
-│   ├── staging/            # Staging environment config
-│   └── prod/               # Production environment config
-├── tests/
-│   ├── unit/               # Unit tests
-│   ├── integration/        # Integration tests
-│   └── e2e/                # End-to-end tests
-├── scripts/                # Setup, seed, benchmark scripts
-├── docker/                 # Dockerfiles and compose
-├── .github/workflows/      # CI/CD pipelines
-├── monitoring/             # Health checks, metrics
-└── docs/                   # Architecture, API docs
-```
+    src/                 Application source code
+    src/api/             FastAPI endpoints
+    src/frontend/        Streamlit frontend source
+    src/ingestion/       Document processing and embeddings
+    src/retrieval/       Hybrid retrieval and reranking
+    src/generation/      RAG generation and memory
+    src/utils/           Configuration and logging
+    tests/               Automated tests
+    docker/              Docker deployment configuration
+    monitoring/          Monitoring configuration
+    .github/workflows/   CI/CD workflows
+
+## Validation Status
+
+- Clean Linux amd64 Docker image build: Passed
+- Unit and regression tests: 18 passed
+- Document upload and question answering: Passed
+- Streaming API: Passed
+- Container recreation and index persistence: Passed
+- Original filename preservation: Passed
+- Native macOS and Apple Silicon validation: Pending
+- Frontend deployment validation: Pending
+
+## Known Improvements
+
+- Replace the deprecated fitz import.
+- Optimize Docker image size.
+- Improve model cache persistence.
+- Complete platform-specific dependency locking.

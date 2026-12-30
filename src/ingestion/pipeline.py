@@ -2,16 +2,15 @@
 End-to-end document ingestion pipeline.
 Orchestrates: Load → Chunk → Embed → Index → Persist
 """
+
 from __future__ import annotations
 
 import argparse
 from pathlib import Path
-from typing import Optional
 
-from src.ingestion.loaders import DocumentLoader
 from src.ingestion.chunkers import get_chunker
 from src.ingestion.embeddings import EmbeddingManager
-from src.utils.config import get_settings
+from src.ingestion.loaders import DocumentLoader
 from src.utils.logging import get_logger, setup_logging
 
 logger = get_logger(__name__)
@@ -22,8 +21,8 @@ class IngestionPipeline:
 
     def __init__(
         self,
-        chunking_strategy: Optional[str] = None,
-        embedding_manager: Optional[EmbeddingManager] = None,
+        chunking_strategy: str | None = None,
+        embedding_manager: EmbeddingManager | None = None,
     ):
         self.loader = DocumentLoader()
         self.chunker = get_chunker(chunking_strategy)
@@ -36,10 +35,25 @@ class IngestionPipeline:
             "vectors_indexed": 0,
         }
 
-    def ingest_file(self, file_path: str | Path) -> int:
+    def ingest_file(
+        self,
+        file_path: str | Path,
+        *,
+        source_name: str | None = None,
+    ) -> int:
         """Ingest a single file into the vector store."""
         try:
             docs = self.loader.load_file(file_path)
+
+            if source_name:
+                original_name = Path(
+                    source_name.replace("\\", "/")
+                ).name
+
+                if original_name and original_name not in {".", ".."}:
+                    for doc in docs:
+                        doc.metadata["file_name"] = original_name
+                        doc.metadata["source"] = f"upload://{original_name}"
             self._stats["raw_documents"] += len(docs)
 
             chunks = self.chunker.split(docs)
@@ -83,9 +97,7 @@ class IngestionPipeline:
         if persist:
             self.embedding_manager.save()
 
-        self._stats["files_processed"] = len(
-            set(d.metadata.get("source", "") for d in docs)
-        )
+        self._stats["files_processed"] = len(set(d.metadata.get("source", "") for d in docs))
 
         logger.info("pipeline_complete", stats=self._stats)
         return self._stats
@@ -126,9 +138,9 @@ def main():
         persist=not args.no_persist,
     )
 
-    print(f"\n{'='*50}")
+    print(f"\n{'=' * 50}")
     print("Ingestion Complete")
-    print(f"{'='*50}")
+    print(f"{'=' * 50}")
     for k, v in stats.items():
         print(f"  {k}: {v}")
 

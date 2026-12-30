@@ -4,9 +4,7 @@ Frontend constants.
 
 APP_NAME = "PSR RAG Assistant"
 
-APP_SUBTITLE = (
-    "AI-powered document intelligence"
-)
+APP_SUBTITLE = "AI-powered document intelligence"
 
 SUPPORTED_FILE_TYPES = [
     "pdf",

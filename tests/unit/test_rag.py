@@ -1,20 +1,21 @@
 """
 Unit tests for RAG Chatbot components.
 """
-import pytest
-from unittest.mock import MagicMock, patch, AsyncMock
-from pathlib import Path
 
+from unittest.mock import MagicMock, patch
+
+import pytest
 from langchain_core.documents import Document
 
-
 # ── Document Loader Tests ──────────────────────────────────
+
 
 class TestDocumentLoader:
     """Tests for multi-format document loading."""
 
     def test_supported_extensions(self):
         from src.ingestion.loaders import DocumentLoader
+
         loader = DocumentLoader()
         assert ".pdf" in loader.SUPPORTED_EXTENSIONS
         assert ".docx" in loader.SUPPORTED_EXTENSIONS
@@ -24,6 +25,7 @@ class TestDocumentLoader:
 
     def test_unsupported_extension_raises(self, tmp_path):
         from src.ingestion.loaders import DocumentLoader
+
         loader = DocumentLoader()
         bad_file = tmp_path / "test.xyz"
         bad_file.write_text("test")
@@ -32,12 +34,14 @@ class TestDocumentLoader:
 
     def test_missing_file_raises(self):
         from src.ingestion.loaders import DocumentLoader
+
         loader = DocumentLoader()
         with pytest.raises(FileNotFoundError):
             loader.load_file("/nonexistent/file.txt")
 
     def test_load_text_file(self, tmp_path):
         from src.ingestion.loaders import DocumentLoader
+
         loader = DocumentLoader()
         txt_file = tmp_path / "test.txt"
         txt_file.write_text("Hello World. This is a test document.")
@@ -49,6 +53,7 @@ class TestDocumentLoader:
 
     def test_load_directory(self, tmp_path):
         from src.ingestion.loaders import DocumentLoader
+
         loader = DocumentLoader()
         (tmp_path / "a.txt").write_text("Document A")
         (tmp_path / "b.txt").write_text("Document B")
@@ -59,11 +64,13 @@ class TestDocumentLoader:
 
 # ── Chunker Tests ──────────────────────────────────────────
 
+
 class TestChunkers:
     """Tests for document chunking strategies."""
 
     def test_recursive_chunker(self):
         from src.ingestion.chunkers import RecursiveChunker
+
         chunker = RecursiveChunker(chunk_size=50, chunk_overlap=10)
         doc = Document(page_content="A" * 200, metadata={"source": "test"})
         chunks = chunker.split([doc])
@@ -71,7 +78,8 @@ class TestChunkers:
         assert all(c.metadata.get("chunk_index") is not None for c in chunks)
 
     def test_chunker_factory(self):
-        from src.ingestion.chunkers import get_chunker, RecursiveChunker
+        from src.ingestion.chunkers import RecursiveChunker, get_chunker
+
         with patch("src.ingestion.chunkers.get_settings") as mock_settings:
             mock_settings.return_value = MagicMock(
                 chunking_strategy="recursive",
@@ -83,6 +91,7 @@ class TestChunkers:
 
 
 # ── Retriever Tests ────────────────────────────────────────
+
 
 class TestHybridRetriever:
     """Tests for hybrid retrieval engine."""
@@ -97,15 +106,14 @@ class TestHybridRetriever:
         list1 = [(doc_a, 0.9), (doc_b, 0.7)]
         list2 = [(doc_b, 0.8), (doc_c, 0.6)]
 
-        fused = HybridRetriever._reciprocal_rank_fusion(
-            list1, list2, top_k=3
-        )
+        fused = HybridRetriever._reciprocal_rank_fusion(list1, list2, top_k=3)
         assert len(fused) <= 3
         # doc_b should rank highest (appears in both lists)
         assert fused[0][0].page_content == "B"
 
     def test_bm25_retriever(self):
         from src.retrieval.hybrid_retriever import BM25Retriever
+
         docs = [
             Document(page_content="Python programming language basics"),
             Document(page_content="Java enterprise application development"),
@@ -119,11 +127,13 @@ class TestHybridRetriever:
 
 # ── Memory Tests ───────────────────────────────────────────
 
+
 class TestConversationMemory:
     """Tests for conversation memory management."""
 
     def test_sliding_window(self):
         from src.generation.rag_chain import ConversationMemory
+
         memory = ConversationMemory(window_size=2)
         for i in range(10):
             memory.add_user_message(f"Q{i}")
@@ -133,6 +143,7 @@ class TestConversationMemory:
 
     def test_clear(self):
         from src.generation.rag_chain import ConversationMemory
+
         memory = ConversationMemory()
         memory.add_user_message("Hello")
         memory.clear()
@@ -141,15 +152,17 @@ class TestConversationMemory:
 
 # ── API Tests ──────────────────────────────────────────────
 
+
 class TestAPI:
     """Tests for FastAPI endpoints."""
 
     @pytest.fixture
     def client(self):
         from fastapi.testclient import TestClient
-        with patch("src.api.main.embedding_manager"), \
-             patch("src.api.main.rag_chain"):
+
+        with patch("src.api.main.embedding_manager"), patch("src.api.main.rag_chain"):
             from src.api.main import app
+
             return TestClient(app)
 
     def test_health_endpoint(self, client):
@@ -162,3 +175,24 @@ class TestAPI:
     def test_query_requires_body(self, client):
         response = client.post("/api/v1/query", json={})
         assert response.status_code == 422  # Validation error
+
+
+def test_utf8_bom_removed(tmp_path):
+    from src.ingestion.loaders import DocumentLoader
+
+    path = tmp_path / "bom.txt"
+    path.write_bytes(bytes.fromhex("EF BB BF") + b"Hello RAG")
+
+    docs = DocumentLoader().load_file(path)
+    assert docs[0].page_content == "Hello RAG"
+
+
+def test_invalid_utf8_raises(tmp_path):
+    import pytest
+    from src.ingestion.loaders import DocumentLoader
+
+    path = tmp_path / "invalid.txt"
+    path.write_bytes(bytes.fromhex("FF FE"))
+
+    with pytest.raises(UnicodeDecodeError):
+        DocumentLoader().load_file(path)

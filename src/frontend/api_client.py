@@ -10,7 +10,6 @@ import os
 from typing import Any
 
 import requests
-import streamlit as st
 
 
 class APIClient:
@@ -34,16 +33,12 @@ class APIClient:
         """Check backend status."""
 
         try:
-
             response = requests.get(
                 f"{self.base_url}/health",
                 timeout=10,
             )
 
-            return (
-                response.status_code
-                == 200
-            )
+            return response.status_code == 200
 
         except Exception:
             return False
@@ -72,24 +67,16 @@ class APIClient:
         )
 
         if response.status_code != 200:
-
             try:
-                detail = (
-                    response.json()
-                    .get(
-                        "detail",
-                        "Upload failed",
-                    )
+                detail = response.json().get(
+                    "detail",
+                    "Upload failed",
                 )
 
             except Exception:
-                detail = (
-                    response.text
-                )
+                detail = response.text
 
-            raise Exception(
-                f"Upload failed: {detail}"
-            )
+            raise Exception(f"Upload failed: {detail}")
 
         return response.json()
 
@@ -107,16 +94,11 @@ class APIClient:
         """Query RAG backend."""
 
         payload = {
-            "question":
-                question,
-            "session_id":
-                session_id,
-            "use_cot":
-                use_cot,
-            "stream":
-                stream,
-            "top_k":
-                top_k,
+            "question": question,
+            "session_id": session_id,
+            "use_cot": use_cot,
+            "stream": stream,
+            "top_k": top_k,
         }
 
         response = requests.post(
@@ -126,24 +108,16 @@ class APIClient:
         )
 
         if response.status_code != 200:
-
             try:
-                detail = (
-                    response.json()
-                    .get(
-                        "detail",
-                        "Query failed",
-                    )
+                detail = response.json().get(
+                    "detail",
+                    "Query failed",
                 )
 
             except Exception:
-                detail = (
-                    response.text
-                )
+                detail = response.text
 
-            raise Exception(
-                f"Query failed: {detail}"
-            )
+            raise Exception(f"Query failed: {detail}")
 
         return response.json()
 
@@ -160,16 +134,11 @@ class APIClient:
         """Streaming response generator."""
 
         payload = {
-            "question":
-                question,
-            "session_id":
-                session_id,
-            "use_cot":
-                use_cot,
-            "stream":
-                True,
-            "top_k":
-                top_k,
+            "question": question,
+            "session_id": session_id,
+            "use_cot": use_cot,
+            "stream": True,
+            "top_k": top_k,
         }
 
         with requests.post(
@@ -178,21 +147,11 @@ class APIClient:
             stream=True,
             timeout=self.timeout,
         ) as response:
-
             response.raise_for_status()
 
-            for line in (
-                response
-                .iter_lines()
-            ):
-
+            for line in response.iter_lines():
                 if line:
-
-                    decoded = (
-                        line.decode(
-                            "utf-8"
-                        )
-                    )
+                    decoded = line.decode("utf-8")
 
                     yield decoded
 
@@ -210,10 +169,7 @@ class APIClient:
             timeout=60,
         )
 
-        return (
-            response.status_code
-            == 200
-        )
+        return response.status_code == 200
 
     # ==================================================
     # Get API Info
@@ -223,24 +179,18 @@ class APIClient:
     ) -> dict:
 
         try:
-
-            response = requests.get(
+            requests.get(
                 f"{self.base_url}/docs",
                 timeout=10,
             )
 
             return {
-                "status":
-                    "available",
-                "url":
-                    self.base_url,
+                "status": "available",
+                "url": self.base_url,
             }
 
         except Exception:
-
             return {
-                "status":
-                    "offline",
-                "url":
-                    self.base_url,
+                "status": "offline",
+                "url": self.base_url,
             }

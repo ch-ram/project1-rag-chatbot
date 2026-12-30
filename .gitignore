@@ -5,8 +5,12 @@ __pycache__/
 venv/
 .pytest_cache/
 .ruff_cache/
+.mypy_cache/
 .coverage
 htmlcov/
+*.egg-info/
+build/
+dist/
 
 # Secrets
 .env
@@ -19,11 +23,14 @@ htmlcov/
 secrets/
 credentials.json
 
-# Editors and OS
+# Editors and operating systems
 .vscode/
 .idea/
 .DS_Store
+.AppleDouble
+.LSOverride
 Thumbs.db
+Desktop.ini
 ~$*
 
 # Generated models
@@ -38,7 +45,20 @@ Thumbs.db
 *.sqlite
 *.db
 
+# Generated FAISS indexes
+data/faiss_index/
+data/faiss_index_dev/
+
+# Local backups
+.local-backups/
+*.bak
+*.locked-backup
+*.backup
+*.swp
+
+# Local testing artifacts
+stream_request.json
+
 # Logs
 *.log
 logs/
-data/faiss_index_dev/
