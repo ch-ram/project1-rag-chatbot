@@ -1,4 +1,3 @@
-
 """
 Production embedding generation and FAISS index management.
 
@@ -25,7 +24,6 @@ from langchain_openai import OpenAIEmbeddings
 
 from src.utils.config import get_settings
 from src.utils.logging import get_logger
-
 
 logger = get_logger(__name__)
 
@@ -58,9 +56,7 @@ class EmbeddingManager:
             )
 
         else:
-            raise ValueError(
-                f"Unsupported embedding provider: {self.provider}"
-            )
+            raise ValueError(f"Unsupported embedding provider: {self.provider}")
 
         self.index: faiss.Index | None = None
         self.documents: list[Document] = []
@@ -87,9 +83,7 @@ class EmbeddingManager:
         )
 
         if vectors.ndim != 2:
-            raise ValueError(
-                "Embeddings must be a two-dimensional array."
-            )
+            raise ValueError("Embeddings must be a two-dimensional array.")
 
         if vectors.shape[1] != self.dimension:
             raise ValueError(
@@ -99,16 +93,12 @@ class EmbeddingManager:
             )
 
         if not np.isfinite(vectors).all():
-            raise ValueError(
-                "Embedding vectors contain NaN or infinity."
-            )
+            raise ValueError("Embedding vectors contain NaN or infinity.")
 
         norms = np.linalg.norm(vectors, axis=1)
 
         if np.any(norms == 0):
-            raise ValueError(
-                "Embedding vectors cannot have zero magnitude."
-            )
+            raise ValueError("Embedding vectors cannot have zero magnitude.")
 
         vectors = np.ascontiguousarray(vectors)
 
@@ -126,19 +116,14 @@ class EmbeddingManager:
     ) -> faiss.Index:
 
         if not documents:
-            raise ValueError(
-                "Cannot create an index with zero documents."
-            )
+            raise ValueError("Cannot create an index with zero documents.")
 
         logger.info(
             "creating_embeddings",
             total=len(documents),
         )
 
-        texts = [
-            doc.page_content
-            for doc in documents
-        ]
+        texts = [doc.page_content for doc in documents]
 
         vectors = self._batch_embed(texts)
 
@@ -146,10 +131,9 @@ class EmbeddingManager:
 
         vector_count = len(vectors_np)
 
+        new_index: faiss.Index
         if vector_count < 1000:
-            new_index = faiss.IndexFlatIP(
-                self.dimension
-            )
+            new_index = faiss.IndexFlatIP(self.dimension)
 
         else:
             settings = get_settings()
@@ -159,23 +143,23 @@ class EmbeddingManager:
                 max(1, vector_count // 10),
             )
 
-            quantizer = faiss.IndexFlatIP(
-                self.dimension
-            )
+            quantizer = faiss.IndexFlatIP(self.dimension)
 
-            new_index = faiss.IndexIVFFlat(
+            ivf_index = faiss.IndexIVFFlat(
                 quantizer,
                 self.dimension,
                 nlist,
                 faiss.METRIC_INNER_PRODUCT,
             )
 
-            new_index.train(vectors_np)
+            ivf_index.train(vectors_np)
 
-            new_index.nprobe = max(
+            ivf_index.nprobe = max(
                 1,
                 min(settings.faiss_nprobe, nlist),
             )
+
+            new_index = ivf_index
 
         new_index.add(vectors_np)
 
@@ -211,10 +195,7 @@ class EmbeddingManager:
             count=len(documents),
         )
 
-        texts = [
-            doc.page_content
-            for doc in documents
-        ]
+        texts = [doc.page_content for doc in documents]
 
         vectors = self._batch_embed(texts)
 
@@ -223,9 +204,7 @@ class EmbeddingManager:
         if self.index is None:
             logger.info("creating_new_index")
 
-            self.index = faiss.IndexFlatIP(
-                self.dimension
-            )
+            self.index = faiss.IndexFlatIP(self.dimension)
 
         self.index.add(vectors_np)
 
@@ -259,13 +238,9 @@ class EmbeddingManager:
 
         self._validate_index()
 
-        query_embedding = self.embeddings.embed_query(
-            query
-        )
+        query_embedding = self.embeddings.embed_query(query)
 
-        query_vector = self._prepare_vectors(
-            [query_embedding]
-        )
+        query_vector = self._prepare_vectors([query_embedding])
 
         scores, indices = self.index.search(
             query_vector,
@@ -426,9 +401,7 @@ class EmbeddingManager:
                 "Rebuild the index."
             )
 
-        loaded_index = faiss.read_index(
-            str(index_file)
-        )
+        loaded_index = faiss.read_index(str(index_file))
 
         with open(
             docs_file,
@@ -445,19 +418,13 @@ class EmbeddingManager:
         ]
 
         if loaded_index.d != self.dimension:
-            raise ValueError(
-                "Loaded FAISS index dimension mismatch."
-            )
+            raise ValueError("Loaded FAISS index dimension mismatch.")
 
         if loaded_index.ntotal != len(loaded_documents):
-            raise ValueError(
-                "Loaded index and document count mismatch."
-            )
+            raise ValueError("Loaded index and document count mismatch.")
 
         if loaded_index.ntotal != manifest.get("vector_count"):
-            raise ValueError(
-                "Saved index manifest vector count mismatch."
-            )
+            raise ValueError("Saved index manifest vector count mismatch.")
 
         if isinstance(loaded_index, faiss.IndexIVFFlat):
             settings = get_settings()
@@ -492,9 +459,7 @@ class EmbeddingManager:
     ) -> list[list[float]]:
 
         if batch_size <= 0:
-            raise ValueError(
-                "Batch size must be greater than zero."
-            )
+            raise ValueError("Batch size must be greater than zero.")
 
         all_embeddings = []
 
@@ -503,20 +468,15 @@ class EmbeddingManager:
             len(texts),
             batch_size,
         ):
-            batch = texts[i:i + batch_size]
+            batch = texts[i : i + batch_size]
 
-            embeddings = self.embeddings.embed_documents(
-                batch
-            )
+            embeddings = self.embeddings.embed_documents(batch)
 
             all_embeddings.extend(embeddings)
 
             logger.debug(
                 "embedding_batch",
-                progress=(
-                    f"{min(i + batch_size, len(texts))}"
-                    f"/{len(texts)}"
-                ),
+                progress=(f"{min(i + batch_size, len(texts))}" f"/{len(texts)}"),
             )
 
         return all_embeddings

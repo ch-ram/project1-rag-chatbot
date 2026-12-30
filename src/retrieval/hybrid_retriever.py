@@ -1,4 +1,3 @@
-
 """
 Production hybrid retrieval for RAG.
 
@@ -25,7 +24,6 @@ from src.ingestion.embeddings import EmbeddingManager
 from src.utils.config import get_settings
 from src.utils.logging import get_logger
 
-
 logger = get_logger(__name__)
 
 
@@ -38,6 +36,7 @@ class RetrievalStrategy(StrEnum):
 # ==================================================
 # Document Identity
 # ==================================================
+
 
 def document_id(document: Document) -> str:
     """
@@ -55,15 +54,10 @@ def document_id(document: Document) -> str:
     payload = (
         document.page_content
         + "\n"
-        + repr(sorted(
-            (str(key), str(value))
-            for key, value in document.metadata.items()
-        ))
+        + repr(sorted((str(key), str(value)) for key, value in document.metadata.items()))
     )
 
-    return hashlib.sha256(
-        payload.encode("utf-8")
-    ).hexdigest()
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 def tokenize(text: str) -> list[str]:
@@ -84,6 +78,7 @@ def tokenize(text: str) -> list[str]:
 # BM25 Retriever
 # ==================================================
 
+
 class BM25Retriever:
     """Sparse keyword retrieval over indexed documents."""
 
@@ -95,16 +90,9 @@ class BM25Retriever:
 
         self.documents = list(documents)
 
-        tokenized = [
-            tokenize(doc.page_content)
-            for doc in self.documents
-        ]
+        tokenized = [tokenize(doc.page_content) for doc in self.documents]
 
-        self.bm25 = (
-            BM25Okapi(tokenized)
-            if tokenized
-            else None
-        )
+        self.bm25 = BM25Okapi(tokenized) if tokenized else None
 
         logger.info(
             "bm25_initialized",
@@ -117,11 +105,7 @@ class BM25Retriever:
         top_k: int = 20,
     ) -> list[tuple[Document, float]]:
 
-        if (
-            self.bm25 is None
-            or not query.strip()
-            or top_k <= 0
-        ):
+        if self.bm25 is None or not query.strip() or top_k <= 0:
             return []
 
         query_tokens = tokenize(query)
@@ -141,9 +125,7 @@ class BM25Retriever:
             if not np.isfinite(score) or score <= 0:
                 continue
 
-            results.append(
-                (self.documents[int(idx)], score)
-            )
+            results.append((self.documents[int(idx)], score))
 
             if len(results) >= top_k:
                 break
@@ -154,6 +136,7 @@ class BM25Retriever:
 # ==================================================
 # FlashRank Reranker
 # ==================================================
+
 
 class CrossEncoderReranker:
     """Optional local FlashRank reranking."""
@@ -168,9 +151,7 @@ class CrossEncoderReranker:
         try:
             from flashrank import Ranker
 
-            self.ranker = Ranker(
-                model_name=model_name
-            )
+            self.ranker = Ranker(model_name=model_name)
 
             self.enabled = True
 
@@ -219,9 +200,7 @@ class CrossEncoderReranker:
         )
 
         try:
-            ranked_results = self.ranker.rerank(
-                request
-            )
+            ranked_results = self.ranker.rerank(request)
 
             reranked = []
 
@@ -250,6 +229,7 @@ class CrossEncoderReranker:
 # Hybrid Retriever
 # ==================================================
 
+
 class HybridRetriever:
     """
     Combine dense and sparse retrieval.
@@ -276,9 +256,7 @@ class HybridRetriever:
 
         self.embedding_manager = embedding_manager
 
-        self.strategy = RetrievalStrategy(
-            strategy or settings.retrieval_strategy
-        )
+        self.strategy = RetrievalStrategy(strategy or settings.retrieval_strategy)
 
         # Favor keywords for OCR-heavy documents.
         self.bm25_weight = 0.7
@@ -291,7 +269,7 @@ class HybridRetriever:
         self.bm25: BM25Retriever | None = None
 
         self._bm25_document_count = -1
-        self._bm25_documents_ref = None
+        self._bm25_documents_ref: list[Document] | None = None
 
         self.refresh()
 
@@ -333,10 +311,7 @@ class HybridRetriever:
     def _ensure_bm25_current(self) -> None:
         documents = self.embedding_manager.documents
 
-        if (
-            self._bm25_document_count != len(documents)
-            or self._bm25_documents_ref is not documents
-        ):
+        if self._bm25_document_count != len(documents) or self._bm25_documents_ref is not documents:
             self.refresh()
 
     # ==================================================
@@ -355,11 +330,7 @@ class HybridRetriever:
         if k <= 0 or not query.strip():
             return []
 
-        selected_strategy = (
-            RetrievalStrategy(strategy)
-            if strategy
-            else self.strategy
-        )
+        selected_strategy = RetrievalStrategy(strategy) if strategy else self.strategy
 
         self._ensure_bm25_current()
 
@@ -509,10 +480,7 @@ class HybridRetriever:
                 seen.add(doc_key)
                 documents[doc_key] = doc
 
-                scores[doc_key] = (
-                    scores.get(doc_key, 0.0)
-                    + weight / (rrf_k + rank)
-                )
+                scores[doc_key] = scores.get(doc_key, 0.0) + weight / (rrf_k + rank)
 
         ranked = sorted(
             scores.items(),
@@ -520,10 +488,7 @@ class HybridRetriever:
             reverse=True,
         )
 
-        return [
-            (documents[doc_key], float(score))
-            for doc_key, score in ranked[:top_k]
-        ]
+        return [(documents[doc_key], float(score)) for doc_key, score in ranked[:top_k]]
 
     # ==================================================
     # Standard Reciprocal Rank Fusion
@@ -562,10 +527,7 @@ class HybridRetriever:
                 seen.add(doc_key)
                 documents[doc_key] = doc
 
-                scores[doc_key] = (
-                    scores.get(doc_key, 0.0)
-                    + 1.0 / (k + rank)
-                )
+                scores[doc_key] = scores.get(doc_key, 0.0) + 1.0 / (k + rank)
 
         ranked = sorted(
             scores.items(),
@@ -573,7 +535,4 @@ class HybridRetriever:
             reverse=True,
         )
 
-        return [
-            (documents[doc_key], float(score))
-            for doc_key, score in ranked[:top_k]
-        ]
+        return [(documents[doc_key], float(score)) for doc_key, score in ranked[:top_k]]

@@ -1,4 +1,3 @@
-
 """
 Production RAG chain supporting Ollama and OpenAI.
 
@@ -33,8 +32,9 @@ from langchain_core.messages import (
     HumanMessage,
 )
 from langchain_core.output_parsers import StrOutputParser
-from langchain_openai import ChatOpenAI
 from langchain_ollama import ChatOllama
+from langchain_openai import ChatOpenAI
+from pydantic import SecretStr
 
 from src.generation.prompts import (
     get_condense_question_prompt,
@@ -45,13 +45,13 @@ from src.retrieval.hybrid_retriever import HybridRetriever
 from src.utils.config import get_settings
 from src.utils.logging import get_logger
 
-
 logger = get_logger(__name__)
 
 
 # ==================================================
 # Conversation Memory
 # ==================================================
+
 
 class ConversationMemory:
     """Bounded conversation history."""
@@ -61,9 +61,7 @@ class ConversationMemory:
         window_size: int = 10,
     ) -> None:
         if window_size < 1:
-            raise ValueError(
-                "window_size must be at least 1"
-            )
+            raise ValueError("window_size must be at least 1")
 
         self.window_size = window_size
         self.messages: list[BaseMessage] = []
@@ -72,18 +70,14 @@ class ConversationMemory:
         self,
         content: str,
     ) -> None:
-        self.messages.append(
-            HumanMessage(content=content)
-        )
+        self.messages.append(HumanMessage(content=content))
         self._trim()
 
     def add_ai_message(
         self,
         content: str,
     ) -> None:
-        self.messages.append(
-            AIMessage(content=content)
-        )
+        self.messages.append(AIMessage(content=content))
         self._trim()
 
     def add_exchange(
@@ -117,6 +111,7 @@ class ConversationMemory:
 # ==================================================
 # RAG Chain
 # ==================================================
+
 
 class RAGChain:
     """
@@ -154,9 +149,7 @@ class RAGChain:
 
         self._output_parser = StrOutputParser()
 
-        self.memory_window_size = (
-            settings.memory_window_size
-        )
+        self.memory_window_size = settings.memory_window_size
 
         provider = settings.llm_provider.lower()
 
@@ -164,6 +157,7 @@ class RAGChain:
         # LLM Provider Selection
         # ------------------------------------------
 
+        self.llm: ChatOllama | ChatOpenAI
         if provider == "ollama":
             model_name = settings.ollama_chat_model
 
@@ -178,22 +172,18 @@ class RAGChain:
             model_name = settings.openai_model
 
             if not settings.openai_api_key:
-                raise ValueError(
-                    "OPENAI_API_KEY is required "
-                    "when llm_provider='openai'"
-                )
+                raise ValueError("OPENAI_API_KEY is required " "when llm_provider='openai'")
 
             self.llm = ChatOpenAI(
                 model=model_name,
-                api_key=settings.openai_api_key,
+                api_key=SecretStr(settings.openai_api_key),
                 temperature=settings.openai_temperature,
-                max_tokens=settings.openai_max_tokens,
+                max_completion_tokens=settings.openai_max_tokens,
             )
 
         else:
             raise ValueError(
-                f"Unsupported LLM provider: {provider}. "
-                "Supported providers: ollama, openai"
+                f"Unsupported LLM provider: {provider}. " "Supported providers: ollama, openai"
             )
 
         self.provider = provider
@@ -216,9 +206,7 @@ class RAGChain:
         sid = session_id or str(uuid4())
 
         if sid not in self.sessions:
-            self.sessions[sid] = ConversationMemory(
-                window_size=self.memory_window_size
-            )
+            self.sessions[sid] = ConversationMemory(window_size=self.memory_window_size)
 
         if sid not in self._session_locks:
             self._session_locks[sid] = asyncio.Lock()
@@ -240,9 +228,7 @@ class RAGChain:
         list[tuple[Document, float]],
         str,
     ]:
-        sid = self.get_or_create_session(
-            session_id
-        )
+        sid = self.get_or_create_session(session_id)
 
         memory = self.sessions[sid]
 
@@ -252,17 +238,13 @@ class RAGChain:
 
         if history:
             try:
-                condensed = (
-                    await self._condense_question(
-                        question,
-                        history,
-                    )
+                condensed = await self._condense_question(
+                    question,
+                    history,
                 )
 
                 if condensed.strip():
-                    effective_question = (
-                        condensed.strip()
-                    )
+                    effective_question = condensed.strip()
 
             except Exception as exc:
                 logger.warning(
@@ -279,9 +261,7 @@ class RAGChain:
             top_k=top_k,
         )
 
-        context = self._format_context(
-            results
-        )
+        context = self._format_context(results)
 
         return sid, memory, results, context
 
@@ -297,48 +277,30 @@ class RAGChain:
         top_k: int = 5,
     ) -> dict:
         if not question.strip():
-            raise ValueError(
-                "Question cannot be empty"
-            )
+            raise ValueError("Question cannot be empty")
 
         if top_k < 1:
-            raise ValueError(
-                "top_k must be at least 1"
-            )
+            raise ValueError("top_k must be at least 1")
 
-        sid = self.get_or_create_session(
-            session_id
-        )
+        sid = self.get_or_create_session(session_id)
 
         async with self._session_locks[sid]:
-            sid, memory, results, context = (
-                await self._prepare_query(
-                    question=question,
-                    session_id=sid,
-                    top_k=top_k,
-                )
+            sid, memory, results, context = await self._prepare_query(
+                question=question,
+                session_id=sid,
+                top_k=top_k,
             )
 
-            prompt = (
-                get_rag_prompt_with_cot()
-                if use_cot
-                else get_rag_prompt()
-            )
+            prompt = get_rag_prompt_with_cot() if use_cot else get_rag_prompt()
 
-            chain = (
-                prompt
-                | self.llm
-                | self._output_parser
-            )
+            chain = prompt | self.llm | self._output_parser
 
             try:
                 answer = await chain.ainvoke(
                     {
                         "context": context,
                         "question": question,
-                        "chat_history": (
-                            memory.get_history()
-                        ),
+                        "chat_history": (memory.get_history()),
                     }
                 )
 
@@ -355,9 +317,7 @@ class RAGChain:
                 answer,
             )
 
-            sources = self._build_sources(
-                results
-            )
+            sources = self._build_sources(results)
 
             logger.info(
                 "rag_query_completed",
@@ -369,10 +329,7 @@ class RAGChain:
                 "answer": answer,
                 "sources": sources,
                 "session_id": sid,
-                "retrieval_scores": [
-                    float(score)
-                    for _, score in results
-                ],
+                "retrieval_scores": [float(score) for _, score in results],
             }
 
     # ==================================================
@@ -387,39 +344,23 @@ class RAGChain:
         top_k: int = 5,
     ) -> AsyncIterator[str]:
         if not question.strip():
-            raise ValueError(
-                "Question cannot be empty"
-            )
+            raise ValueError("Question cannot be empty")
 
         if top_k < 1:
-            raise ValueError(
-                "top_k must be at least 1"
-            )
+            raise ValueError("top_k must be at least 1")
 
-        sid = self.get_or_create_session(
-            session_id
-        )
+        sid = self.get_or_create_session(session_id)
 
         async with self._session_locks[sid]:
-            sid, memory, _results, context = (
-                await self._prepare_query(
-                    question=question,
-                    session_id=sid,
-                    top_k=top_k,
-                )
+            sid, memory, _results, context = await self._prepare_query(
+                question=question,
+                session_id=sid,
+                top_k=top_k,
             )
 
-            prompt = (
-                get_rag_prompt_with_cot()
-                if use_cot
-                else get_rag_prompt()
-            )
+            prompt = get_rag_prompt_with_cot() if use_cot else get_rag_prompt()
 
-            chain = (
-                prompt
-                | self.llm
-                | self._output_parser
-            )
+            chain = prompt | self.llm | self._output_parser
 
             answer_parts: list[str] = []
 
@@ -428,9 +369,7 @@ class RAGChain:
                     {
                         "context": context,
                         "question": question,
-                        "chat_history": (
-                            memory.get_history()
-                        ),
+                        "chat_history": (memory.get_history()),
                     }
                 ):
                     answer_parts.append(token)
@@ -444,9 +383,7 @@ class RAGChain:
                 )
                 raise
 
-            complete_answer = "".join(
-                answer_parts
-            )
+            complete_answer = "".join(answer_parts)
 
             memory.add_exchange(
                 question,
@@ -464,39 +401,22 @@ class RAGChain:
 
     @staticmethod
     def _build_sources(
-        results: list[
-            tuple[Document, float]
-        ],
+        results: list[tuple[Document, float]],
     ) -> list[dict]:
         sources = []
 
         for doc, score in results:
             metadata = doc.metadata
 
-            source_name = (
-                metadata.get("file_name")
-                or metadata.get("source")
-                or "Unknown"
-            )
+            source_name = metadata.get("file_name") or metadata.get("source") or "Unknown"
 
-            page = metadata.get(
-                "page"
-            )
+            page = metadata.get("page")
 
-            if page is not None:
-                citation = (
-                    f"(Page {page}, {source_name})"
-                )
-            else:
-                citation = (
-                    f"({source_name})"
-                )
+            citation = f"(Page {page}, {source_name})" if page is not None else f"({source_name})"
 
             sources.append(
                 {
-                    "content": (
-                        doc.page_content[:300]
-                    ),
+                    "content": (doc.page_content[:300]),
                     "metadata": metadata,
                     "citation": citation,
                     "score": float(score),
@@ -514,15 +434,9 @@ class RAGChain:
         question: str,
         chat_history: list[BaseMessage],
     ) -> str:
-        prompt = (
-            get_condense_question_prompt()
-        )
+        prompt = get_condense_question_prompt()
 
-        chain = (
-            prompt
-            | self.llm
-            | self._output_parser
-        )
+        chain = prompt | self.llm | self._output_parser
 
         history_text = "\n".join(
             (
@@ -550,14 +464,10 @@ class RAGChain:
 
     @staticmethod
     def _format_context(
-        results: list[
-            tuple[Document, float]
-        ],
+        results: list[tuple[Document, float]],
     ) -> str:
         if not results:
-            return (
-                "No relevant documents found."
-            )
+            return "No relevant documents found."
 
         parts = []
 
@@ -570,20 +480,14 @@ class RAGChain:
         ):
             metadata = doc.metadata
 
-            source_name = (
-                metadata.get("file_name")
-                or metadata.get("source")
-                or "Unknown"
-            )
+            source_name = metadata.get("file_name") or metadata.get("source") or "Unknown"
 
             page = metadata.get(
                 "page",
                 "N/A",
             )
 
-            content = " ".join(
-                doc.page_content.split()
-            )
+            content = " ".join(doc.page_content.split())
 
             if not content:
                 continue
@@ -595,14 +499,7 @@ class RAGChain:
                 f"CONTENT:\n{content}"
             )
 
-        return (
-            "\n\n".join(parts)
-            if parts
-            else (
-                "No relevant document "
-                "content found."
-            )
-        )
+        return "\n\n".join(parts) if parts else ("No relevant document " "content found.")
 
     # ==================================================
     # Clear Session
@@ -615,9 +512,7 @@ class RAGChain:
         if session_id not in self.sessions:
             return False
 
-        lock = self._session_locks.get(
-            session_id
-        )
+        lock = self._session_locks.get(session_id)
 
         if lock is not None and lock.locked():
             logger.warning(
@@ -627,13 +522,9 @@ class RAGChain:
             )
             return False
 
-        self.sessions[
-            session_id
-        ].clear()
+        self.sessions[session_id].clear()
 
-        del self.sessions[
-            session_id
-        ]
+        del self.sessions[session_id]
 
         self._session_locks.pop(
             session_id,

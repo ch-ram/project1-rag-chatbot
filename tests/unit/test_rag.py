@@ -189,6 +189,7 @@ def test_utf8_bom_removed(tmp_path):
 
 def test_invalid_utf8_raises(tmp_path):
     import pytest
+
     from src.ingestion.loaders import DocumentLoader
 
     path = tmp_path / "invalid.txt"

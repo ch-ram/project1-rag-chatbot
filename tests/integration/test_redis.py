@@ -37,11 +37,14 @@ def test_redis_cache_roundtrip(redis_client):
     key = f"rag:integration:{uuid4().hex}"
 
     try:
-        assert redis_client.set(
-            key,
-            "rag-cache-test",
-            ex=30,
-        ) is True
+        assert (
+            redis_client.set(
+                key,
+                "rag-cache-test",
+                ex=30,
+            )
+            is True
+        )
 
         assert redis_client.get(key) == "rag-cache-test"
 

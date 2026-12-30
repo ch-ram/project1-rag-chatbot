@@ -123,5 +123,5 @@ def get_settings() -> Settings:
     }
     env_file = env_file_map.get(env, ".env")
     if Path(env_file).exists():
-        return Settings(_env_file=env_file)
+        return Settings(_env_file=env_file)  # type: ignore[call-arg]
     return Settings()

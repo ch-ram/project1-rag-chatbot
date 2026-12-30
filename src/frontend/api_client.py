@@ -93,7 +93,7 @@ class APIClient:
     ) -> dict[str, Any]:
         """Query RAG backend."""
 
-        payload = {
+        payload: dict[str, Any] = {
             "question": question,
             "session_id": session_id,
             "use_cot": use_cot,
@@ -133,7 +133,7 @@ class APIClient:
     ):
         """Streaming response generator."""
 
-        payload = {
+        payload: dict[str, Any] = {
             "question": question,
             "session_id": session_id,
             "use_cot": use_cot,

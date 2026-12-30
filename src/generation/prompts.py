@@ -86,9 +86,7 @@ def get_rag_prompt() -> ChatPromptTemplate:
 
 
 def get_rag_prompt_with_cot() -> ChatPromptTemplate:
-    cot_system = (
-        RAG_SYSTEM_PROMPT
-        + """
+    cot_system = RAG_SYSTEM_PROMPT + """
 
 Before answering:
 
@@ -102,7 +100,6 @@ Before answering:
 Think internally step by step,
 but return ONLY the final answer.
 """
-    )
 
     return ChatPromptTemplate.from_messages(
         [

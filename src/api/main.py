@@ -84,14 +84,15 @@ async def lifespan(app: FastAPI):
 
         index_loaded = embedding_manager.load()
 
-        if index_loaded:
+        index = embedding_manager.index
+        if index_loaded and index is not None:
             retriever = HybridRetriever(embedding_manager)
 
             rag_chain = RAGChain(retriever)
 
             logger.info(
                 "rag_chain_ready",
-                vectors=(embedding_manager.index.ntotal),
+                vectors=index.ntotal,
             )
 
         else:
@@ -381,6 +382,8 @@ async def ingest_documents(
 async def upload_document(
     file: Annotated[UploadFile, File()],
 ):
+    global retriever, rag_chain
+
     allowed_types = {
         ".pdf",
         ".docx",
@@ -389,7 +392,15 @@ async def upload_document(
         ".html",
     }
 
-    ext = Path(file.filename).suffix.lower()
+    filename = file.filename
+    if not filename:
+        raise HTTPException(status_code=400, detail="Filename is required")
+
+    manager = embedding_manager
+    if manager is None:
+        raise HTTPException(status_code=503, detail="Embedding manager unavailable")
+
+    ext = Path(filename).suffix.lower()
 
     if ext not in allowed_types:
         raise HTTPException(
@@ -409,15 +420,19 @@ async def upload_document(
 
             tmp_path = tmp.name
 
-        pipeline = IngestionPipeline(embedding_manager=embedding_manager)
+        pipeline = IngestionPipeline(embedding_manager=manager)
 
-        count = pipeline.ingest_file(tmp_path, source_name=file.filename)
+        count = pipeline.ingest_file(tmp_path, source_name=filename)
 
-        embedding_manager.save()
+        manager.save()
+
+        if rag_chain is None and manager.index is not None:
+            retriever = HybridRetriever(manager)
+            rag_chain = RAGChain(retriever)
 
         return {
             "status": "success",
-            "file": file.filename,
+            "file": filename,
             "chunks_indexed": count,
         }
 

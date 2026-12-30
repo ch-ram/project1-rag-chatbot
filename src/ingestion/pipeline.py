@@ -46,9 +46,7 @@ class IngestionPipeline:
             docs = self.loader.load_file(file_path)
 
             if source_name:
-                original_name = Path(
-                    source_name.replace("\\", "/")
-                ).name
+                original_name = Path(source_name.replace("\\", "/")).name
 
                 if original_name and original_name not in {".", ".."}:
                     for doc in docs:
@@ -91,8 +89,8 @@ class IngestionPipeline:
         chunks = self.chunker.split(docs)
         self._stats["chunks_created"] = len(chunks)
 
-        self.embedding_manager.create_index(chunks)
-        self._stats["vectors_indexed"] = self.embedding_manager.index.ntotal
+        index = self.embedding_manager.create_index(chunks)
+        self._stats["vectors_indexed"] = index.ntotal
 
         if persist:
             self.embedding_manager.save()

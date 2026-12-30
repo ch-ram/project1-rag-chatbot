@@ -14,6 +14,8 @@ Includes metadata extraction.
 from __future__ import annotations
 
 import hashlib
+import os
+import shutil
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import ClassVar
@@ -30,7 +32,10 @@ logger = get_logger(__name__)
 # ==================================================
 # Windows Tesseract Path
 # ==================================================
-pytesseract.pytesseract.tesseract_cmd = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
+if os.name == "nt" and shutil.which("tesseract") is None:
+    windows_tesseract = Path(r"C:\Program Files\Tesseract-OCR\tesseract.exe")
+    if windows_tesseract.is_file():
+        pytesseract.pytesseract.tesseract_cmd = str(windows_tesseract)
 
 
 class DocumentLoader:
@@ -236,10 +241,7 @@ class DocumentLoader:
 
                 image = Image.frombytes(
                     "RGB",
-                    [
-                        pix.width,
-                        pix.height,
-                    ],
+                    (pix.width, pix.height),
                     pix.samples,
                 )
 
