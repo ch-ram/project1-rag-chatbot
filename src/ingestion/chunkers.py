@@ -8,9 +8,9 @@ Optimized for:
 
 from __future__ import annotations
 
-from abc import ABC, abstractmethod
-from enum import Enum
 import re
+from abc import ABC, abstractmethod
+from enum import StrEnum
 
 from langchain_core.documents import (
     Document,
@@ -30,46 +30,29 @@ from src.utils.logging import (
 logger = get_logger(__name__)
 
 
-class ChunkingStrategy(
-    str,
-    Enum,
-):
-    RECURSIVE = (
-        "recursive"
-    )
+class ChunkingStrategy(StrEnum):
+    RECURSIVE = "recursive"
 
-    SEMANTIC = (
-        "semantic"
-    )
+    SEMANTIC = "semantic"
 
-    SENTENCE = (
-        "sentence"
-    )
+    SENTENCE = "sentence"
 
 
 # ==================================================
 # Base Chunker
 # ==================================================
-class BaseChunker(
-    ABC
-):
+class BaseChunker(ABC):
     @abstractmethod
     def split(
         self,
-        documents:
-        list[Document],
-    ) -> list[
-        Document
-    ]:
-        ...
+        documents: list[Document],
+    ) -> list[Document]: ...
 
 
 # ==================================================
 # Recursive Chunker
 # ==================================================
-class RecursiveChunker(
-    BaseChunker
-):
+class RecursiveChunker(BaseChunker):
     """
     Best general-purpose chunker.
     Optimized for OCR docs.
@@ -77,38 +60,26 @@ class RecursiveChunker(
 
     def __init__(
         self,
-        chunk_size:
-        int = 700,
-        chunk_overlap:
-        int = 150,
+        chunk_size: int = 700,
+        chunk_overlap: int = 150,
     ):
 
-        self.splitter = (
-            RecursiveCharacterTextSplitter(
-                chunk_size=
-                    chunk_size,
-
-                chunk_overlap=
-                    chunk_overlap,
-
-                length_function=
-                    len,
-
-                separators=[
-                    "\n\n",
-                    "\n",
-                    ". ",
-                    "? ",
-                    "! ",
-                    "; ",
-                    ", ",
-                    " ",
-                    "",
-                ],
-
-                keep_separator=
-                    True,
-            )
+        self.splitter = RecursiveCharacterTextSplitter(
+            chunk_size=chunk_size,
+            chunk_overlap=chunk_overlap,
+            length_function=len,
+            separators=[
+                "\n\n",
+                "\n",
+                ". ",
+                "? ",
+                "! ",
+                "; ",
+                ", ",
+                " ",
+                "",
+            ],
+            keep_separator=True,
         )
 
     def _clean_text(
@@ -135,64 +106,33 @@ class RecursiveChunker(
 
     def split(
         self,
-        documents:
-        list[Document],
-    ) -> list[
-        Document
-    ]:
+        documents: list[Document],
+    ) -> list[Document]:
 
         cleaned_docs = []
 
         for doc in documents:
-
-            cleaned_text = (
-                self
-                ._clean_text(
-                    doc.page_content
-                )
-            )
+            cleaned_text = self._clean_text(doc.page_content)
 
             cleaned_docs.append(
                 Document(
-                    page_content=
-                        cleaned_text,
-
-                    metadata=
-                        doc.metadata,
+                    page_content=cleaned_text,
+                    metadata=doc.metadata,
                 )
             )
 
-        chunks = (
-            self.splitter
-            .split_documents(
-                cleaned_docs
-            )
-        )
+        chunks = self.splitter.split_documents(cleaned_docs)
 
-        for i, chunk in enumerate(
-            chunks
-        ):
+        for i, chunk in enumerate(chunks):
+            chunk.metadata["chunk_index"] = i
 
-            chunk.metadata[
-                "chunk_index"
-            ] = i
+            chunk.metadata["chunk_size"] = len(chunk.page_content)
 
-            chunk.metadata[
-                "chunk_size"
-            ] = len(
-                chunk.page_content
-            )
-
-            chunk.metadata[
-                "chunking"
-            ] = (
-                "recursive"
-            )
+            chunk.metadata["chunking"] = "recursive"
 
         logger.info(
             "documents_chunked",
-            total_chunks=
-                len(chunks),
+            total_chunks=len(chunks),
         )
 
         return chunks
@@ -201,177 +141,85 @@ class RecursiveChunker(
 # ==================================================
 # Semantic Chunker
 # ==================================================
-class SemanticChunker(
-    BaseChunker
-):
-
+class SemanticChunker(BaseChunker):
     def __init__(
         self,
-        chunk_size:
-        int = 700,
-        chunk_overlap:
-        int = 150,
+        chunk_size: int = 700,
+        chunk_overlap: int = 150,
     ):
 
-        self.fallback = (
-            RecursiveChunker(
-                chunk_size,
-                chunk_overlap,
-            )
+        self.fallback = RecursiveChunker(
+            chunk_size,
+            chunk_overlap,
         )
 
     def split(
         self,
-        documents:
-        list[Document],
-    ) -> list[
-        Document
-    ]:
+        documents: list[Document],
+    ) -> list[Document]:
 
         try:
+            from langchain_experimental.text_splitter import SemanticChunker as LC_Semantic
+            from langchain_openai import OpenAIEmbeddings
 
-            from langchain_experimental.text_splitter import (
-                SemanticChunker
-                as LC_Semantic
+            settings = get_settings()
+
+            embeddings = OpenAIEmbeddings(
+                model=settings.openai_embedding_model,
+                dimensions=settings.openai_embedding_dimensions,
             )
 
-            from langchain_openai import (
-                OpenAIEmbeddings
+            splitter = LC_Semantic(
+                embeddings=embeddings,
+                breakpoint_threshold_type="percentile",
+                breakpoint_threshold_amount=85,
             )
 
-            settings = (
-                get_settings()
-            )
+            chunks = splitter.split_documents(documents)
 
-            embeddings = (
-                OpenAIEmbeddings(
-                    model=
-                        settings
-                        .openai_embedding_model,
+            for i, chunk in enumerate(chunks):
+                chunk.metadata["chunk_index"] = i
 
-                    dimensions=
-                        settings
-                        .openai_embedding_dimensions,
-                )
-            )
+                chunk.metadata["chunk_size"] = len(chunk.page_content)
 
-            splitter = (
-                LC_Semantic(
-                    embeddings=
-                        embeddings,
-
-                    breakpoint_threshold_type=
-                        "percentile",
-
-                    breakpoint_threshold_amount=
-                        85,
-                )
-            )
-
-            chunks = (
-                splitter
-                .split_documents(
-                    documents
-                )
-            )
-
-            for i, chunk in enumerate(
-                chunks
-            ):
-
-                chunk.metadata[
-                    "chunk_index"
-                ] = i
-
-                chunk.metadata[
-                    "chunk_size"
-                ] = len(
-                    chunk.page_content
-                )
-
-                chunk.metadata[
-                    "chunking"
-                ] = (
-                    "semantic"
-                )
+                chunk.metadata["chunking"] = "semantic"
 
             return chunks
 
         except ImportError:
+            logger.warning("semantic_chunker_fallback")
 
-            logger.warning(
-                "semantic_chunker_fallback"
-            )
-
-            return (
-                self
-                .fallback
-                .split(
-                    documents
-                )
-            )
+            return self.fallback.split(documents)
 
 
 # ==================================================
 # Sentence Chunker
 # ==================================================
-class SentenceChunker(
-    BaseChunker
-):
-
+class SentenceChunker(BaseChunker):
     def __init__(
         self,
-        chunk_overlap:
-        int = 50,
-
-        tokens_per_chunk:
-        int = 180,
+        chunk_overlap: int = 50,
+        tokens_per_chunk: int = 180,
     ):
 
-        self.splitter = (
-            SentenceTransformersTokenTextSplitter(
-                chunk_overlap=
-                    chunk_overlap,
-
-                tokens_per_chunk=
-                    tokens_per_chunk,
-            )
+        self.splitter = SentenceTransformersTokenTextSplitter(
+            chunk_overlap=chunk_overlap,
+            tokens_per_chunk=tokens_per_chunk,
         )
 
     def split(
         self,
-        documents:
-        list[Document],
-    ) -> list[
-        Document
-    ]:
+        documents: list[Document],
+    ) -> list[Document]:
 
-        chunks = (
-            self.splitter
-            .split_documents(
-                documents
-            )
-        )
+        chunks = self.splitter.split_documents(documents)
 
-        for i, chunk in enumerate(
-            chunks
-        ):
+        for i, chunk in enumerate(chunks):
+            chunk.metadata["chunk_index"] = i
 
-            chunk.metadata[
-                "chunk_index"
-            ] = i
+            chunk.metadata["chunk_size"] = len(chunk.page_content)
 
-            chunk.metadata[
-                "chunk_size"
-            ] = len(
-                chunk.page_content
-            )
-
-            chunk.metadata[
-                "chunking"
-            ] = (
-                "sentence"
-            )
+            chunk.metadata["chunking"] = "sentence"
 
         return chunks
 
@@ -380,55 +228,27 @@ class SentenceChunker(
 # Factory
 # ==================================================
 def get_chunker(
-    strategy:
-    str | None = None,
+    strategy: str | None = None,
 ) -> BaseChunker:
 
-    settings = (
-        get_settings()
-    )
+    settings = get_settings()
 
-    strategy = (
-        strategy
-        or settings
-        .chunking_strategy
-    )
+    strategy = strategy or settings.chunking_strategy
 
     chunker_map = {
-        ChunkingStrategy
-        .RECURSIVE:
-            lambda:
-            RecursiveChunker(),
-
-        ChunkingStrategy
-        .SEMANTIC:
-            lambda:
-            SemanticChunker(),
-
-        ChunkingStrategy
-        .SENTENCE:
-            lambda:
-            SentenceChunker(),
+        ChunkingStrategy.RECURSIVE: lambda: RecursiveChunker(),
+        ChunkingStrategy.SEMANTIC: lambda: SemanticChunker(),
+        ChunkingStrategy.SENTENCE: lambda: SentenceChunker(),
     }
 
-    factory = (
-        chunker_map.get(
-            ChunkingStrategy(
-                strategy
-            )
-        )
-    )
+    factory = chunker_map.get(ChunkingStrategy(strategy))
 
     if not factory:
-
-        raise ValueError(
-            f"Unknown chunking strategy: {strategy}"
-        )
+        raise ValueError(f"Unknown chunking strategy: {strategy}")
 
     logger.info(
         "chunker_initialized",
-        strategy=
-            strategy,
+        strategy=strategy,
     )
 
     return factory()

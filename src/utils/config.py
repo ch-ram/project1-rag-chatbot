@@ -2,19 +2,19 @@
 Centralized configuration management with Pydantic Settings.
 Supports multi-environment loading (dev/qa/staging/prod).
 """
+
 from __future__ import annotations
 
 import os
-from enum import Enum
+from enum import StrEnum
 from functools import lru_cache
 from pathlib import Path
-from typing import Optional
 
-from pydantic import Field, field_validator
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
-class Environment(str, Enum):
+class Environment(StrEnum):
     DEVELOPMENT = "development"
     QA = "qa"
     STAGING = "staging"
@@ -37,6 +37,13 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
 
     # --- OpenAI ---
+    # Ollama configuration
+    llm_provider: str = "ollama"
+    ollama_base_url: str = "http://localhost:11434"
+    ollama_chat_model: str = "llama3.2:3b"
+    ollama_embedding_model: str = "nomic-embed-text"
+    ollama_embedding_dimensions: int = 768
+
     openai_api_key: str = ""
     openai_model: str = "gpt-4o-mini"
     openai_embedding_model: str = "text-embedding-3-large"
@@ -104,7 +111,7 @@ class Settings(BaseSettings):
         return self.app_env == Environment.PRODUCTION
 
 
-@lru_cache()
+@lru_cache
 def get_settings() -> Settings:
     """Singleton settings loader with environment detection."""
     env = os.getenv("APP_ENV", "development").lower()
@@ -116,5 +123,5 @@ def get_settings() -> Settings:
     }
     env_file = env_file_map.get(env, ".env")
     if Path(env_file).exists():
-        return Settings(_env_file=env_file)
+        return Settings(_env_file=env_file)  # type: ignore[call-arg]
     return Settings()

@@ -5,12 +5,11 @@ Reusable frontend UI components.
 from __future__ import annotations
 
 import streamlit as st
-
 from constants import (
     APP_NAME,
     APP_SUBTITLE,
-    SUGGESTED_PROMPTS,
     SOURCE_PREVIEW_LENGTH,
+    SUGGESTED_PROMPTS,
 )
 
 
@@ -38,17 +37,9 @@ def render_status(
     is_online: bool,
 ):
 
-    css_class = (
-        "status-connected"
-        if is_online
-        else "status-offline"
-    )
+    css_class = "status-connected" if is_online else "status-offline"
 
-    label = (
-        "Connected"
-        if is_online
-        else "Offline"
-    )
+    label = "Connected" if is_online else "Offline"
 
     st.markdown(
         f"""
@@ -62,9 +53,7 @@ def render_status(
 
 def render_sidebar_settings():
 
-    st.sidebar.markdown(
-        "### Settings"
-    )
+    st.sidebar.markdown("### Settings")
 
     top_k = st.sidebar.slider(
         "Retrieval Depth",
@@ -94,18 +83,13 @@ def render_uploaded_docs(
     uploaded_docs: list,
 ):
 
-    st.sidebar.markdown(
-        "### Knowledge Base"
-    )
+    st.sidebar.markdown("### Knowledge Base")
 
     if not uploaded_docs:
-        st.sidebar.caption(
-            "No documents uploaded"
-        )
+        st.sidebar.caption("No documents uploaded")
         return
 
     for doc in uploaded_docs:
-
         file_name = doc.get(
             "file",
             "document",
@@ -136,12 +120,7 @@ def render_uploaded_docs(
 
 def render_empty_state():
 
-    prompts_html = "".join(
-        [
-            f"<li>{prompt}</li>"
-            for prompt in SUGGESTED_PROMPTS
-        ]
-    )
+    prompts_html = "".join([f"<li>{prompt}</li>" for prompt in SUGGESTED_PROMPTS])
 
     st.markdown(
         f"""
@@ -182,17 +161,9 @@ def render_chat_message(
     content: str,
 ):
 
-    css_class = (
-        "chat-user"
-        if role == "user"
-        else "chat-assistant"
-    )
+    css_class = "chat-user" if role == "user" else "chat-assistant"
 
-    role_label = (
-        "You"
-        if role == "user"
-        else "Assistant"
-    )
+    role_label = "You" if role == "user" else "Assistant"
 
     st.markdown(
         f"""
@@ -222,7 +193,6 @@ def render_sources(
     st.markdown("### Sources")
 
     for source in sources:
-
         metadata = source.get(
             "metadata",
             {},
@@ -251,18 +221,11 @@ def render_sources(
             "",
         )
 
-        preview = content[
-            :SOURCE_PREVIEW_LENGTH
-        ]
+        preview = content[:SOURCE_PREVIEW_LENGTH]
 
         with st.expander(file_name):
+            st.write(f"Page: {page}")
 
-            st.write(
-                f"Page: {page}"
-            )
-
-            st.write(
-                f"Relevance: {score}"
-            )
+            st.write(f"Relevance: {score}")
 
             st.write(preview)

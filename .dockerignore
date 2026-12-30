@@ -1,0 +1,45 @@
+﻿# Git
+.git
+.github
+
+# Python environments and caches
+.venv
+venv
+**/__pycache__
+**/*.pyc
+.pytest_cache
+.ruff_cache
+.mypy_cache
+.coverage
+htmlcov
+
+# Secrets
+**/.env
+**/.env.*
+**/*.pem
+**/*.key
+secrets
+credentials.json
+
+# Editors and operating systems
+.vscode
+.idea
+.DS_Store
+Thumbs.db
+
+# Backups and logs
+.local-backups
+**/*.bak
+**/*.locked-backup
+**/*.log
+logs
+
+# Generated and local data
+data
+stream_request.json
+
+# Other files not required for runtime image
+tests
+docs
+k8s
+*.xlsx

@@ -1,15 +1,21 @@
 """
-Improved hybrid retrieval for OCR-heavy RAG.
+Production hybrid retrieval for RAG.
 
-Dense (FAISS) +
-Sparse (BM25) +
-FlashRank reranking
+Features:
+- Dense semantic search using FAISS
+- Sparse keyword search using BM25
+- Weighted Reciprocal Rank Fusion (RRF)
+- Optional FlashRank cross-encoder reranking
+- OCR-friendly tokenization
+- Automatic BM25 refresh after document ingestion
+- Ollama and OpenAI embedding compatibility
 """
 
 from __future__ import annotations
 
-from enum import Enum
-from typing import Optional
+import hashlib
+import re
+from enum import StrEnum
 
 import numpy as np
 from langchain_core.documents import Document
@@ -21,16 +27,60 @@ from src.utils.logging import get_logger
 logger = get_logger(__name__)
 
 
-class RetrievalStrategy(str, Enum):
+class RetrievalStrategy(StrEnum):
     DENSE = "dense"
     SPARSE = "sparse"
     HYBRID = "hybrid"
 
 
 # ==================================================
-# BM25
+# Document Identity
 # ==================================================
+
+
+def document_id(document: Document) -> str:
+    """
+    Generate a stable document identity.
+
+    Prefer a supplied content hash.
+    Otherwise derive an identity from text and metadata.
+    """
+
+    content_hash = document.metadata.get("content_hash")
+
+    if content_hash:
+        return str(content_hash)
+
+    payload = (
+        document.page_content
+        + "\n"
+        + repr(sorted((str(key), str(value)) for key, value in document.metadata.items()))
+    )
+
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def tokenize(text: str) -> list[str]:
+    """
+    Tokenize text for BM25.
+
+    Supports punctuation-heavy and OCR-derived content.
+    """
+
+    return re.findall(
+        r"\w+",
+        text.casefold(),
+        flags=re.UNICODE,
+    )
+
+
+# ==================================================
+# BM25 Retriever
+# ==================================================
+
+
 class BM25Retriever:
+    """Sparse keyword retrieval over indexed documents."""
 
     def __init__(
         self,
@@ -38,18 +88,15 @@ class BM25Retriever:
     ):
         from rank_bm25 import BM25Okapi
 
-        self.documents = documents
+        self.documents = list(documents)
 
-        tokenized = [
-            doc.page_content.lower().split()
-            for doc in documents
-        ]
+        tokenized = [tokenize(doc.page_content) for doc in self.documents]
 
-        self.bm25 = BM25Okapi(tokenized)
+        self.bm25 = BM25Okapi(tokenized) if tokenized else None
 
         logger.info(
             "bm25_initialized",
-            doc_count=len(documents),
+            doc_count=len(self.documents),
         )
 
     def search(
@@ -58,479 +105,434 @@ class BM25Retriever:
         top_k: int = 20,
     ) -> list[tuple[Document, float]]:
 
-        query_tokens = (
-            query.lower().split()
-        )
+        if self.bm25 is None or not query.strip() or top_k <= 0:
+            return []
 
-        scores = (
-            self.bm25
-            .get_scores(
-                query_tokens
-            )
-        )
+        query_tokens = tokenize(query)
 
-        top_indices = (
-            np.argsort(scores)[::-1][:top_k]
-        )
+        if not query_tokens:
+            return []
 
-        results = []
+        scores = self.bm25.get_scores(query_tokens)
 
-        for idx in top_indices:
+        ranked_indices = np.argsort(scores)[::-1]
 
-            score = float(
-                scores[idx]
-            )
+        results: list[tuple[Document, float]] = []
 
-            if score > 0:
-                results.append(
-                    (
-                        self.documents[idx],
-                        score,
-                    )
-                )
+        for idx in ranked_indices:
+            score = float(scores[idx])
+
+            if not np.isfinite(score) or score <= 0:
+                continue
+
+            results.append((self.documents[int(idx)], score))
+
+            if len(results) >= top_k:
+                break
 
         return results
 
 
 # ==================================================
-# Reranker
+# FlashRank Reranker
 # ==================================================
+
+
 class CrossEncoderReranker:
+    """Optional local FlashRank reranking."""
 
     def __init__(
         self,
-        model_name:
-        str = (
-            "ms-marco-MiniLM-L-12-v2"
-        ),
+        model_name: str = "ms-marco-MiniLM-L-12-v2",
     ):
+        self.enabled = False
+        self.ranker = None
 
         try:
-            from flashrank import (
-                Ranker
-            )
+            from flashrank import Ranker
 
-            self.ranker = (
-                Ranker(
-                    model_name=
-                        model_name
-                )
-            )
+            self.ranker = Ranker(model_name=model_name)
 
             self.enabled = True
 
             logger.info(
                 "reranker_initialized",
-                backend=
-                    "flashrank",
-                model=
-                    model_name,
+                backend="flashrank",
+                model=model_name,
             )
 
-        except ImportError:
-
-            self.enabled = False
-
+        except (ImportError, OSError, ValueError) as exc:
             logger.warning(
-                "reranker_disabled"
+                "reranker_disabled",
+                reason=str(exc),
             )
 
     def rerank(
         self,
         query: str,
-        documents:
-        list[
-            tuple[
-                Document,
-                float
-            ]
-        ],
+        documents: list[tuple[Document, float]],
         top_k: int = 10,
-    ):
+    ) -> list[tuple[Document, float]]:
 
-        if (
-            not self.enabled
-            or not documents
-        ):
+        if top_k <= 0:
+            return []
+
+        if not documents:
+            return []
+
+        if not self.enabled or self.ranker is None:
             return documents[:top_k]
 
-        from flashrank import (
-            RerankRequest
+        from flashrank import RerankRequest
+
+        passages = [
+            {
+                "id": str(i),
+                "text": doc.page_content,
+                "meta": doc.metadata,
+            }
+            for i, (doc, _) in enumerate(documents)
+        ]
+
+        request = RerankRequest(
+            query=query,
+            passages=passages,
         )
 
-        passages = []
+        try:
+            ranked_results = self.ranker.rerank(request)
 
-        for i, (
-            doc,
-            score,
-        ) in enumerate(
-            documents
-        ):
-            passages.append(
-                {
-                    "id": i,
-                    "text":
-                        doc.page_content,
-                    "meta":
-                        doc.metadata,
-                }
-            )
+            reranked = []
 
-        request = (
-            RerankRequest(
-                query=query,
-                passages=passages,
-            )
-        )
+            for result in ranked_results[:top_k]:
+                idx = int(result["id"])
 
-        results = (
-            self.ranker
-            .rerank(
-                request
-            )
-        )
-
-        reranked = []
-
-        for result in (
-            results[:top_k]
-        ):
-
-            idx = (
-                result["id"]
-            )
-
-            reranked.append(
-                (
-                    documents[idx][0],
-                    float(
-                        result[
-                            "score"
-                        ]
-                    ),
+                reranked.append(
+                    (
+                        documents[idx][0],
+                        float(result["score"]),
+                    )
                 )
+
+            return reranked
+
+        except Exception as exc:
+            logger.warning(
+                "reranking_failed",
+                error=str(exc),
             )
 
-        return reranked
+            return documents[:top_k]
 
 
 # ==================================================
 # Hybrid Retriever
 # ==================================================
+
+
 class HybridRetriever:
+    """
+    Combine dense and sparse retrieval.
+
+    Dense:
+        Ollama/OpenAI embeddings + FAISS
+
+    Sparse:
+        BM25 keyword retrieval
+
+    Fusion:
+        Weighted reciprocal rank fusion
+
+    Reranking:
+        Optional FlashRank cross-encoder
+    """
 
     def __init__(
         self,
-        embedding_manager:
-        EmbeddingManager,
-        strategy:
-        Optional[str] = None,
+        embedding_manager: EmbeddingManager,
+        strategy: str | None = None,
     ):
+        settings = get_settings()
 
-        settings = (
-            get_settings()
-        )
+        self.embedding_manager = embedding_manager
 
-        self.embedding_manager = (
-            embedding_manager
-        )
+        self.strategy = RetrievalStrategy(strategy or settings.retrieval_strategy)
 
-        self.strategy = (
-            RetrievalStrategy(
-                strategy
-                or settings
-                .retrieval_strategy
-            )
-        )
-
-        # Better defaults for OCR
+        # Favor keywords for OCR-heavy documents.
         self.bm25_weight = 0.7
         self.dense_weight = 0.3
 
-        self.top_k = (
-            settings
-            .retrieval_top_k
+        self.top_k = settings.retrieval_top_k
+
+        self.reranker = CrossEncoderReranker()
+
+        self.bm25: BM25Retriever | None = None
+
+        self._bm25_document_count = -1
+        self._bm25_documents_ref: list[Document] | None = None
+
+        self.refresh()
+
+        logger.info(
+            "hybrid_retriever_initialized",
+            strategy=self.strategy,
+            top_k=self.top_k,
+            bm25_weight=self.bm25_weight,
+            dense_weight=self.dense_weight,
         )
 
-        self.reranker = (
-            CrossEncoderReranker()
+    # ==================================================
+    # Refresh BM25
+    # ==================================================
+
+    def refresh(self) -> None:
+        """
+        Rebuild BM25 from the current embedding documents.
+
+        Call this after document ingestion if documents
+        are modified in place.
+        """
+
+        documents = self.embedding_manager.documents
+
+        if not documents:
+            self.bm25 = None
+        else:
+            self.bm25 = BM25Retriever(documents)
+
+        self._bm25_document_count = len(documents)
+        self._bm25_documents_ref = documents
+
+        logger.info(
+            "bm25_refreshed",
+            documents=len(documents),
         )
 
-        self.bm25 = None
+    def _ensure_bm25_current(self) -> None:
+        documents = self.embedding_manager.documents
 
-        if (
-            embedding_manager
-            .documents
-        ):
-            self.bm25 = (
-                BM25Retriever(
-                    embedding_manager
-                    .documents
-                )
-            )
+        if self._bm25_document_count != len(documents) or self._bm25_documents_ref is not documents:
+            self.refresh()
 
     # ==================================================
     # Retrieve
     # ==================================================
+
     def retrieve(
         self,
         query: str,
-        top_k:
-        Optional[int] = None,
-        strategy:
-        Optional[str] = None,
-    ):
+        top_k: int | None = None,
+        strategy: str | None = None,
+    ) -> list[tuple[Document, float]]:
 
-        k = (
-            top_k
-            or self.top_k
-        )
+        k = self.top_k if top_k is None else top_k
 
-        strat = (
-            RetrievalStrategy(
-                strategy
-            )
-            if strategy
-            else self.strategy
-        )
+        if k <= 0 or not query.strip():
+            return []
+
+        selected_strategy = RetrievalStrategy(strategy) if strategy else self.strategy
+
+        self._ensure_bm25_current()
 
         logger.info(
             "retrieving",
-            query=query,
-            strategy=strat,
+            query=query[:100],
+            strategy=selected_strategy,
             top_k=k,
         )
 
-        if strat == (
-            RetrievalStrategy
-            .DENSE
-        ):
-            results = (
-                self
-                ._dense_search(
-                    query,
-                    k * 4,
-                )
+        candidate_count = k * 4
+
+        if selected_strategy == RetrievalStrategy.DENSE:
+            results = self._dense_search(
+                query,
+                candidate_count,
             )
 
-        elif strat == (
-            RetrievalStrategy
-            .SPARSE
-        ):
-            results = (
-                self
-                ._sparse_search(
-                    query,
-                    k * 4,
-                )
+        elif selected_strategy == RetrievalStrategy.SPARSE:
+            results = self._sparse_search(
+                query,
+                candidate_count,
             )
 
         else:
-            results = (
-                self
-                ._hybrid_search(
-                    query,
-                    k * 4,
-                )
+            results = self._hybrid_search(
+                query,
+                candidate_count,
             )
 
-        # Better reranking
-        results = (
-            self.reranker
-            .rerank(
-                query,
-                results,
-                top_k=k,
-            )
+        results = self.reranker.rerank(
+            query,
+            results,
+            top_k=k,
         )
 
         logger.info(
             "retrieval_complete",
-            results=
-                len(results),
+            strategy=selected_strategy,
+            results=len(results),
         )
 
         return results
 
     # ==================================================
-    # Dense
+    # Dense Search
     # ==================================================
+
     def _dense_search(
         self,
         query: str,
         top_k: int,
-    ):
+    ) -> list[tuple[Document, float]]:
 
-        return (
-            self
-            .embedding_manager
-            .search(
-                query,
-                top_k,
-            )
+        return self.embedding_manager.search(
+            query,
+            top_k=top_k,
         )
 
     # ==================================================
-    # Sparse
+    # Sparse Search
     # ==================================================
+
     def _sparse_search(
         self,
         query: str,
         top_k: int,
-    ):
+    ) -> list[tuple[Document, float]]:
 
-        if (
-            self.bm25
-            is None
-        ):
-            return (
-                self
-                ._dense_search(
-                    query,
-                    top_k,
-                )
-            )
+        self._ensure_bm25_current()
 
-        return (
-            self.bm25
-            .search(
-                query,
-                top_k,
-            )
+        if self.bm25 is None:
+            return []
+
+        return self.bm25.search(
+            query,
+            top_k=top_k,
         )
 
     # ==================================================
-    # Hybrid
+    # Hybrid Search
     # ==================================================
+
     def _hybrid_search(
         self,
         query: str,
         top_k: int,
-    ):
+    ) -> list[tuple[Document, float]]:
 
-        dense_results = (
-            self
-            ._dense_search(
-                query,
-                top_k,
-            )
+        dense_results = self._dense_search(
+            query,
+            top_k,
         )
 
-        sparse_results = (
-            self
-            ._sparse_search(
-                query,
-                top_k,
-            )
+        sparse_results = self._sparse_search(
+            query,
+            top_k,
         )
 
-        return (
-            self
-            ._weighted_fusion(
-                dense_results,
-                sparse_results,
-                top_k=top_k,
-            )
+        return self._weighted_fusion(
+            dense_results,
+            sparse_results,
+            top_k=top_k,
         )
 
     # ==================================================
-    # Weighted Fusion
+    # Weighted Reciprocal Rank Fusion
     # ==================================================
+
     def _weighted_fusion(
         self,
-        dense_results,
-        sparse_results,
-        top_k=20,
-    ):
+        dense_results: list[tuple[Document, float]],
+        sparse_results: list[tuple[Document, float]],
+        top_k: int = 20,
+    ) -> list[tuple[Document, float]]:
+        """
+        Weighted RRF.
 
-        doc_scores = {}
-        doc_map = {}
+        Avoids combining incompatible raw similarity scores.
+        """
 
-        for rank, (
-            doc,
-            score,
-        ) in enumerate(
-            dense_results
-        ):
+        if top_k <= 0:
+            return []
 
-            doc_id = (
-                doc.metadata.get(
-                    "content_hash"
-                )
-            )
+        rrf_k = 60
 
-            weighted = (
-                self
-                .dense_weight
-                * (
-                    score
-                    /
-                    (rank + 1)
-                )
-            )
+        scores: dict[str, float] = {}
+        documents: dict[str, Document] = {}
 
-            doc_scores[
-                doc_id
-            ] = (
-                doc_scores.get(
-                    doc_id,
-                    0,
-                )
-                + weighted
-            )
+        sources = (
+            (dense_results, self.dense_weight),
+            (sparse_results, self.bm25_weight),
+        )
 
-            doc_map[
-                doc_id
-            ] = doc
+        for results, weight in sources:
+            seen: set[str] = set()
 
-        for rank, (
-            doc,
-            score,
-        ) in enumerate(
-            sparse_results
-        ):
+            for rank, (doc, _) in enumerate(
+                results,
+                start=1,
+            ):
+                doc_key = document_id(doc)
 
-            doc_id = (
-                doc.metadata.get(
-                    "content_hash"
-                )
-            )
+                if doc_key in seen:
+                    continue
 
-            weighted = (
-                self
-                .bm25_weight
-                * (
-                    score
-                    /
-                    (rank + 1)
-                )
-            )
+                seen.add(doc_key)
+                documents[doc_key] = doc
 
-            doc_scores[
-                doc_id
-            ] = (
-                doc_scores.get(
-                    doc_id,
-                    0,
-                )
-                + weighted
-            )
-
-            doc_map[
-                doc_id
-            ] = doc
+                scores[doc_key] = scores.get(doc_key, 0.0) + weight / (rrf_k + rank)
 
         ranked = sorted(
-            doc_scores.items(),
-            key=lambda x: x[1],
+            scores.items(),
+            key=lambda item: item[1],
             reverse=True,
         )
 
-        return [
-            (
-                doc_map[doc_id],
-                score,
-            )
-            for doc_id, score
-            in ranked[:top_k]
-        ]
+        return [(documents[doc_key], float(score)) for doc_key, score in ranked[:top_k]]
+
+    # ==================================================
+    # Standard Reciprocal Rank Fusion
+    # ==================================================
+
+    @staticmethod
+    def _reciprocal_rank_fusion(
+        dense_results: list[tuple[Document, float]],
+        sparse_results: list[tuple[Document, float]],
+        top_k: int = 20,
+        k: int = 60,
+    ) -> list[tuple[Document, float]]:
+        """Fuse ranked results using standard RRF."""
+
+        if k <= 0:
+            raise ValueError("k must be positive")
+
+        if top_k <= 0:
+            return []
+
+        scores: dict[str, float] = {}
+        documents: dict[str, Document] = {}
+
+        for results in (dense_results, sparse_results):
+            seen: set[str] = set()
+
+            for rank, (doc, _) in enumerate(
+                results,
+                start=1,
+            ):
+                doc_key = document_id(doc)
+
+                if doc_key in seen:
+                    continue
+
+                seen.add(doc_key)
+                documents[doc_key] = doc
+
+                scores[doc_key] = scores.get(doc_key, 0.0) + 1.0 / (k + rank)
+
+        ranked = sorted(
+            scores.items(),
+            key=lambda item: item[1],
+            reverse=True,
+        )
+
+        return [(documents[doc_key], float(score)) for doc_key, score in ranked[:top_k]]

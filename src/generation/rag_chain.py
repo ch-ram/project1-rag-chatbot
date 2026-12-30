@@ -1,486 +1,539 @@
 """
-Production RAG chain with OpenAI generation.
+Production RAG chain supporting Ollama and OpenAI.
+
+Features:
+- Configurable LLM provider
+- FAISS + BM25 hybrid retrieval
+- FlashRank reranking through HybridRetriever
+- Conversation memory
+- Follow-up question condensation
+- Asynchronous generation
+- Token streaming
+- Source citations and retrieval scores
+- Per-session concurrency protection
+- Session management
+
+Note:
+Session memory is stored in process memory.
+For multi-instance production deployment, use a shared
+session store such as Redis or PostgreSQL.
 """
 
 from __future__ import annotations
 
-from typing import AsyncIterator, Optional
+import asyncio
+from collections.abc import AsyncIterator
 from uuid import uuid4
 
 from langchain_core.documents import Document
 from langchain_core.messages import (
     AIMessage,
+    BaseMessage,
     HumanMessage,
 )
-from langchain_core.output_parsers import (
-    StrOutputParser,
-)
+from langchain_core.output_parsers import StrOutputParser
+from langchain_ollama import ChatOllama
 from langchain_openai import ChatOpenAI
+from pydantic import SecretStr
 
 from src.generation.prompts import (
     get_condense_question_prompt,
     get_rag_prompt,
     get_rag_prompt_with_cot,
 )
-from src.retrieval.hybrid_retriever import (
-    HybridRetriever,
-)
-from src.utils.config import (
-    get_settings,
-)
-from src.utils.logging import (
-    get_logger,
-)
+from src.retrieval.hybrid_retriever import HybridRetriever
+from src.utils.config import get_settings
+from src.utils.logging import get_logger
 
 logger = get_logger(__name__)
 
 
 # ==================================================
-# Memory
+# Conversation Memory
 # ==================================================
+
+
 class ConversationMemory:
+    """Bounded conversation history."""
 
     def __init__(
         self,
         window_size: int = 10,
-    ):
-        self.window_size = (
-            window_size
-        )
+    ) -> None:
+        if window_size < 1:
+            raise ValueError("window_size must be at least 1")
 
-        self.messages = []
+        self.window_size = window_size
+        self.messages: list[BaseMessage] = []
 
     def add_user_message(
         self,
         content: str,
-    ):
-        self.messages.append(
-            HumanMessage(
-                content=content
-            )
-        )
+    ) -> None:
+        self.messages.append(HumanMessage(content=content))
         self._trim()
 
     def add_ai_message(
         self,
         content: str,
-    ):
-        self.messages.append(
-            AIMessage(
-                content=content
-            )
+    ) -> None:
+        self.messages.append(AIMessage(content=content))
+        self._trim()
+
+    def add_exchange(
+        self,
+        question: str,
+        answer: str,
+    ) -> None:
+        self.messages.extend(
+            [
+                HumanMessage(content=question),
+                AIMessage(content=answer),
+            ]
         )
         self._trim()
 
     def get_history(
         self,
-    ):
-        return (
-            self.messages.copy()
-        )
+    ) -> list[BaseMessage]:
+        return self.messages.copy()
 
-    def clear(
-        self,
-    ):
+    def clear(self) -> None:
         self.messages.clear()
 
-    def _trim(
-        self,
-    ):
-        limit = (
-            self.window_size * 2
-        )
+    def _trim(self) -> None:
+        limit = self.window_size * 2
 
-        if (
-            len(self.messages)
-            > limit
-        ):
-            self.messages = (
-                self.messages[
-                    -limit:
-                ]
-            )
+        if len(self.messages) > limit:
+            self.messages = self.messages[-limit:]
 
 
 # ==================================================
 # RAG Chain
 # ==================================================
+
+
 class RAGChain:
+    """
+    Retrieval-augmented generation pipeline.
+
+    Flow:
+        Question
+          -> Follow-up condensation
+          -> HybridRetriever
+          -> FAISS + BM25
+          -> Weighted fusion
+          -> FlashRank
+          -> Context formatting
+          -> LLM generation
+          -> Answer + sources
+    """
 
     def __init__(
         self,
         retriever: HybridRetriever,
-    ):
-        settings = (
-            get_settings()
-        )
+    ) -> None:
+        settings = get_settings()
 
-        self.retriever = (
-            retriever
-        )
+        self.retriever = retriever
 
-        self.sessions = {}
+        self.sessions: dict[
+            str,
+            ConversationMemory,
+        ] = {}
 
-        self._output_parser = (
-            StrOutputParser()
-        )
+        self._session_locks: dict[
+            str,
+            asyncio.Lock,
+        ] = {}
 
-        self.llm = ChatOpenAI(
-            model=settings.openai_model,
-            temperature=(
-                settings
-                .openai_temperature
-            ),
-            max_tokens=(
-                settings
-                .openai_max_tokens
-            ),
-            streaming=True,
-        )
+        self._output_parser = StrOutputParser()
+
+        self.memory_window_size = settings.memory_window_size
+
+        provider = settings.llm_provider.lower()
+
+        # ------------------------------------------
+        # LLM Provider Selection
+        # ------------------------------------------
+
+        self.llm: ChatOllama | ChatOpenAI
+        if provider == "ollama":
+            model_name = settings.ollama_chat_model
+
+            self.llm = ChatOllama(
+                model=model_name,
+                base_url=settings.ollama_base_url,
+                temperature=settings.openai_temperature,
+                num_predict=settings.openai_max_tokens,
+            )
+
+        elif provider == "openai":
+            model_name = settings.openai_model
+
+            if not settings.openai_api_key:
+                raise ValueError("OPENAI_API_KEY is required " "when llm_provider='openai'")
+
+            self.llm = ChatOpenAI(
+                model=model_name,
+                api_key=SecretStr(settings.openai_api_key),
+                temperature=settings.openai_temperature,
+                max_completion_tokens=settings.openai_max_tokens,
+            )
+
+        else:
+            raise ValueError(
+                f"Unsupported LLM provider: {provider}. " "Supported providers: ollama, openai"
+            )
+
+        self.provider = provider
+        self.model_name = model_name
 
         logger.info(
             "generation_provider_initialized",
-            provider="openai",
-            model=(
-                settings
-                .openai_model
-            ),
+            provider=provider,
+            model=model_name,
         )
 
     # ==================================================
-    # Session
+    # Session Management
     # ==================================================
+
     def get_or_create_session(
         self,
-        session_id: Optional[
-            str
-        ] = None,
+        session_id: str | None = None,
     ) -> str:
+        sid = session_id or str(uuid4())
 
-        sid = (
-            session_id
-            or str(uuid4())
-        )
+        if sid not in self.sessions:
+            self.sessions[sid] = ConversationMemory(window_size=self.memory_window_size)
 
-        if (
-            sid
-            not in self.sessions
-        ):
-            settings = (
-                get_settings()
-            )
-
-            self.sessions[
-                sid
-            ] = (
-                ConversationMemory(
-                    window_size=(
-                        settings
-                        .memory_window_size
-                    )
-                )
-            )
+        if sid not in self._session_locks:
+            self._session_locks[sid] = asyncio.Lock()
 
         return sid
 
     # ==================================================
-    # Query
+    # Prepare Question and Retrieve Context
     # ==================================================
+
+    async def _prepare_query(
+        self,
+        question: str,
+        session_id: str | None,
+        top_k: int,
+    ) -> tuple[
+        str,
+        ConversationMemory,
+        list[tuple[Document, float]],
+        str,
+    ]:
+        sid = self.get_or_create_session(session_id)
+
+        memory = self.sessions[sid]
+
+        history = memory.get_history()
+
+        effective_question = question
+
+        if history:
+            try:
+                condensed = await self._condense_question(
+                    question,
+                    history,
+                )
+
+                if condensed.strip():
+                    effective_question = condensed.strip()
+
+            except Exception as exc:
+                logger.warning(
+                    "question_condensation_failed",
+                    error=str(exc),
+                    session_id=sid,
+                )
+
+        # Run synchronous retrieval off the
+        # FastAPI event loop.
+        results = await asyncio.to_thread(
+            self.retriever.retrieve,
+            effective_question,
+            top_k=top_k,
+        )
+
+        context = self._format_context(results)
+
+        return sid, memory, results, context
+
+    # ==================================================
+    # Asynchronous RAG Query
+    # ==================================================
+
     async def aquery(
         self,
         question: str,
-        session_id: Optional[
-            str
-        ] = None,
+        session_id: str | None = None,
         use_cot: bool = False,
         top_k: int = 5,
     ) -> dict:
+        if not question.strip():
+            raise ValueError("Question cannot be empty")
 
-        sid = (
-            self
-            .get_or_create_session(
-                session_id
-            )
-        )
+        if top_k < 1:
+            raise ValueError("top_k must be at least 1")
 
-        memory = (
-            self.sessions[sid]
-        )
+        sid = self.get_or_create_session(session_id)
 
-        effective_question = (
-            question
-        )
-
-        if (
-            memory.get_history()
-        ):
-            effective_question = (
-                await self
-                ._condense_question(
-                    question,
-                    memory.get_history(),
-                )
-            )
-
-        results = (
-            self.retriever
-            .retrieve(
-                effective_question,
+        async with self._session_locks[sid]:
+            sid, memory, results, context = await self._prepare_query(
+                question=question,
+                session_id=sid,
                 top_k=top_k,
             )
-        )
 
-        context = (
-            self
-            ._format_context(
-                results
-            )
-        )
+            prompt = get_rag_prompt_with_cot() if use_cot else get_rag_prompt()
 
-        prompt = (
-            get_rag_prompt_with_cot()
-            if use_cot
-            else get_rag_prompt()
-        )
+            chain = prompt | self.llm | self._output_parser
 
-        chain = (
-            prompt
-            | self.llm
-            | self._output_parser
-        )
-
-        answer = (
-            await chain
-            .ainvoke(
-                {
-                    "context":
-                        context,
-                    "question":
-                        question,
-                    "chat_history":
-                        memory.get_history(),
-                }
-            )
-        )
-
-        memory.add_user_message(
-            question
-        )
-
-        memory.add_ai_message(
-            answer
-        )
-
-        # ==================================================
-        # Sources + Citations
-        # ==================================================
-        sources = []
-
-        for (
-            doc,
-            score,
-        ) in results:
-
-            metadata = (
-                doc.metadata
-            )
-
-            source_name = (
-                metadata.get(
-                    "file_name",
-                    "Unknown"
+            try:
+                answer = await chain.ainvoke(
+                    {
+                        "context": context,
+                        "question": question,
+                        "chat_history": (memory.get_history()),
+                    }
                 )
-            )
 
-            page = metadata.get(
-                "page",
-                "N/A"
-            )
+            except Exception as exc:
+                logger.error(
+                    "rag_generation_failed",
+                    session_id=sid,
+                    error=str(exc),
+                )
+                raise
 
-            citation = (
-                f"(Page {page}, "
-                f"{source_name})"
-            )
-
-            sources.append(
-                {
-                    "content":
-                        doc.page_content[
-                            :300
-                        ],
-                    "metadata":
-                        metadata,
-                    "citation":
-                        citation,
-                    "score":
-                        float(score),
-                }
-            )
-
-        return {
-            "answer":
+            memory.add_exchange(
+                question,
                 answer,
-            "sources":
-                sources,
-            "session_id":
-                sid,
-            "retrieval_scores":
-                [
-                    float(score)
-                    for _, score
-                    in results
-                ],
-        }
+            )
+
+            sources = self._build_sources(results)
+
+            logger.info(
+                "rag_query_completed",
+                session_id=sid,
+                sources=len(sources),
+            )
+
+            return {
+                "answer": answer,
+                "sources": sources,
+                "session_id": sid,
+                "retrieval_scores": [float(score) for _, score in results],
+            }
 
     # ==================================================
-    # Streaming
+    # Token Streaming
     # ==================================================
+
     async def astream(
         self,
         question: str,
-        session_id: Optional[
-            str
-        ] = None,
+        session_id: str | None = None,
         use_cot: bool = False,
         top_k: int = 5,
-    ) -> AsyncIterator[
-        str
-    ]:
+    ) -> AsyncIterator[str]:
+        if not question.strip():
+            raise ValueError("Question cannot be empty")
 
-        response = (
-            await self.aquery(
+        if top_k < 1:
+            raise ValueError("top_k must be at least 1")
+
+        sid = self.get_or_create_session(session_id)
+
+        async with self._session_locks[sid]:
+            sid, memory, _results, context = await self._prepare_query(
                 question=question,
-                session_id=session_id,
-                use_cot=use_cot,
+                session_id=sid,
                 top_k=top_k,
             )
-        )
 
-        yield response[
-            "answer"
-        ]
+            prompt = get_rag_prompt_with_cot() if use_cot else get_rag_prompt()
+
+            chain = prompt | self.llm | self._output_parser
+
+            answer_parts: list[str] = []
+
+            try:
+                async for token in chain.astream(
+                    {
+                        "context": context,
+                        "question": question,
+                        "chat_history": (memory.get_history()),
+                    }
+                ):
+                    answer_parts.append(token)
+                    yield token
+
+            except Exception as exc:
+                logger.error(
+                    "rag_stream_failed",
+                    session_id=sid,
+                    error=str(exc),
+                )
+                raise
+
+            complete_answer = "".join(answer_parts)
+
+            memory.add_exchange(
+                question,
+                complete_answer,
+            )
+
+            logger.info(
+                "rag_stream_completed",
+                session_id=sid,
+            )
 
     # ==================================================
-    # Condense Question
+    # Source Citations
     # ==================================================
+
+    @staticmethod
+    def _build_sources(
+        results: list[tuple[Document, float]],
+    ) -> list[dict]:
+        sources = []
+
+        for doc, score in results:
+            metadata = doc.metadata
+
+            source_name = metadata.get("file_name") or metadata.get("source") or "Unknown"
+
+            page = metadata.get("page")
+
+            citation = f"(Page {page}, {source_name})" if page is not None else f"({source_name})"
+
+            sources.append(
+                {
+                    "content": (doc.page_content[:300]),
+                    "metadata": metadata,
+                    "citation": citation,
+                    "score": float(score),
+                }
+            )
+
+        return sources
+
+    # ==================================================
+    # Follow-up Question Condensation
+    # ==================================================
+
     async def _condense_question(
         self,
         question: str,
-        chat_history: list,
+        chat_history: list[BaseMessage],
     ) -> str:
+        prompt = get_condense_question_prompt()
 
-        prompt = (
-            get_condense_question_prompt()
-        )
+        chain = prompt | self.llm | self._output_parser
 
-        chain = (
-            prompt
-            | self.llm
-            | self._output_parser
-        )
-
-        history_text = (
-            "\n".join(
-                f"{'Human' if isinstance(m, HumanMessage) else 'AI'}: {m.content}"
-                for m in chat_history[-6:]
+        history_text = "\n".join(
+            (
+                "Human"
+                if isinstance(
+                    message,
+                    HumanMessage,
+                )
+                else "AI"
             )
+            + f": {message.content}"
+            for message in chat_history[-6:]
         )
 
-        return (
-            await chain
-            .ainvoke(
-                {
-                    "chat_history":
-                        history_text,
-                    "question":
-                        question,
-                }
-            )
+        return await chain.ainvoke(
+            {
+                "chat_history": history_text,
+                "question": question,
+            }
         )
 
     # ==================================================
     # Context Formatting
     # ==================================================
+
     @staticmethod
     def _format_context(
-        results,
+        results: list[tuple[Document, float]],
     ) -> str:
-
         if not results:
-            return (
-                "No relevant documents found."
-            )
+            return "No relevant documents found."
 
         parts = []
 
-        for i, (
+        for index, (
             doc,
-            score,
+            _score,
         ) in enumerate(
             results,
             start=1,
         ):
+            metadata = doc.metadata
 
-            metadata = (
-                doc.metadata
-            )
-
-            source = metadata.get(
-                "file_name",
-                "Unknown",
-            )
+            source_name = metadata.get("file_name") or metadata.get("source") or "Unknown"
 
             page = metadata.get(
                 "page",
                 "N/A",
             )
 
-            text = (
-                doc.page_content
-                .replace("\n", " ")
-                .strip()
-            )
+            content = " ".join(doc.page_content.split())
 
-            text = " ".join(
-                text.split()
-            )
-
-            if len(text) < 80:
+            if not content:
                 continue
 
             parts.append(
-                f"""
-DOCUMENT {i}
-Source: {source}
-Page: {page}
-
-CONTENT:
-{text}
-"""
+                f"DOCUMENT {index}\n"
+                f"Source: {source_name}\n"
+                f"Page: {page}\n\n"
+                f"CONTENT:\n{content}"
             )
 
-        return "\n\n".join(parts)
+        return "\n\n".join(parts) if parts else ("No relevant document " "content found.")
 
     # ==================================================
-    # Session Cleanup
+    # Clear Session
     # ==================================================
+
     def clear_session(
         self,
         session_id: str,
     ) -> bool:
+        if session_id not in self.sessions:
+            return False
 
-        if (
-            session_id
-            in self.sessions
-        ):
-            self.sessions[
-                session_id
-            ].clear()
+        lock = self._session_locks.get(session_id)
 
-            del self.sessions[
-                session_id
-            ]
+        if lock is not None and lock.locked():
+            logger.warning(
+                "session_clear_rejected",
+                session_id=session_id,
+                reason="session_busy",
+            )
+            return False
 
-            return True
+        self.sessions[session_id].clear()
 
-        return False
+        del self.sessions[session_id]
+
+        self._session_locks.pop(
+            session_id,
+            None,
+        )
+
+        logger.info(
+            "session_cleared",
+            session_id=session_id,
+        )
+
+        return True

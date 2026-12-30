@@ -2,6 +2,7 @@
 Production-grade structured logging with structlog.
 Outputs JSON in production, colored console in development.
 """
+
 from __future__ import annotations
 
 import logging
@@ -26,6 +27,7 @@ def setup_logging() -> None:
         structlog.processors.UnicodeDecoder(),
     ]
 
+    renderer: structlog.types.Processor
     if settings.app_env == Environment.PRODUCTION:
         # JSON output for production log aggregation
         renderer = structlog.processors.JSONRenderer()

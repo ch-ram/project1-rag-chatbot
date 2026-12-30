@@ -1,0 +1,9 @@
+﻿Retrieval-Augmented Generation (RAG) combines
+information retrieval with language model generation.
+
+FAISS is used for vector similarity search.
+
+Hybrid retrieval combines dense semantic search
+with sparse keyword-based retrieval such as BM25.
+
+Ollama can provide local embedding and language models.

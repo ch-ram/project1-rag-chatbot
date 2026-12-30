@@ -14,9 +14,11 @@ Includes metadata extraction.
 from __future__ import annotations
 
 import hashlib
-from datetime import datetime, timezone
+import os
+import shutil
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Optional
+from typing import ClassVar
 
 import fitz
 import pytesseract
@@ -30,9 +32,10 @@ logger = get_logger(__name__)
 # ==================================================
 # Windows Tesseract Path
 # ==================================================
-pytesseract.pytesseract.tesseract_cmd = (
-    r"C:\Program Files\Tesseract-OCR\tesseract.exe"
-)
+if os.name == "nt" and shutil.which("tesseract") is None:
+    windows_tesseract = Path(r"C:\Program Files\Tesseract-OCR\tesseract.exe")
+    if windows_tesseract.is_file():
+        pytesseract.pytesseract.tesseract_cmd = str(windows_tesseract)
 
 
 class DocumentLoader:
@@ -41,7 +44,7 @@ class DocumentLoader:
     multiple document formats.
     """
 
-    SUPPORTED_EXTENSIONS = {
+    SUPPORTED_EXTENSIONS: ClassVar[set[str]] = {
         ".pdf",
         ".docx",
         ".txt",
@@ -65,16 +68,12 @@ class DocumentLoader:
         path = Path(file_path)
 
         if not path.exists():
-            raise FileNotFoundError(
-                f"File not found: {path}"
-            )
+            raise FileNotFoundError(f"File not found: {path}")
 
         ext = path.suffix.lower()
 
         if ext not in self.SUPPORTED_EXTENSIONS:
-            raise ValueError(
-                f"Unsupported file type: {ext}"
-            )
+            raise ValueError(f"Unsupported file type: {ext}")
 
         logger.info(
             "loading_document",
@@ -101,14 +100,10 @@ class DocumentLoader:
                     "file_name": path.name,
                     "file_type": ext,
                     "file_size_bytes": path.stat().st_size,
-                    "ingested_at": datetime.now(
-                        timezone.utc
-                    ).isoformat(),
-                    "content_hash": hashlib.sha256(
-                        doc.page_content.encode(
-                            "utf-8"
-                        )
-                    ).hexdigest()[:16],
+                    "ingested_at": datetime.now(UTC).isoformat(),
+                    "content_hash": hashlib.sha256(doc.page_content.encode("utf-8")).hexdigest()[
+                        :16
+                    ],
                 }
             )
 
@@ -127,9 +122,7 @@ class DocumentLoader:
         self,
         dir_path: str | Path,
         recursive: bool = True,
-        extensions: Optional[
-            set[str]
-        ] = None,
+        extensions: set[str] | None = None,
     ) -> list[Document]:
         """
         Load all supported files
@@ -139,30 +132,13 @@ class DocumentLoader:
         path = Path(dir_path)
 
         if not path.is_dir():
-            raise NotADirectoryError(
-                f"Not a directory: {path}"
-            )
+            raise NotADirectoryError(f"Not a directory: {path}")
 
-        allowed = (
-            extensions
-            or self.SUPPORTED_EXTENSIONS
-        )
+        allowed = extensions or self.SUPPORTED_EXTENSIONS
 
-        pattern = (
-            "**/*"
-            if recursive
-            else "*"
-        )
+        pattern = "**/*" if recursive else "*"
 
-        files = [
-            f
-            for f in path.glob(pattern)
-            if (
-                f.is_file()
-                and f.suffix.lower()
-                in allowed
-            )
-        ]
+        files = [f for f in path.glob(pattern) if (f.is_file() and f.suffix.lower() in allowed)]
 
         logger.info(
             "loading_directory",
@@ -205,23 +181,15 @@ class DocumentLoader:
         )
 
         try:
-            loader = PyPDFLoader(
-                str(path)
-            )
+            loader = PyPDFLoader(str(path))
 
             docs = loader.load()
 
-            combined_text = (
-                " ".join(
-                    doc.page_content
-                    for doc in docs
-                ).strip()
-            )
+            combined_text = " ".join(doc.page_content for doc in docs).strip()
 
             # If enough text found,
             # use standard parser
             if len(combined_text) > 100:
-
                 logger.info(
                     "pdf_text_extraction_success",
                     file=str(path),
@@ -235,7 +203,6 @@ class DocumentLoader:
             )
 
         except Exception as e:
-
             logger.warning(
                 "pdf_loader_failed_using_ocr",
                 file=str(path),
@@ -267,49 +234,26 @@ class DocumentLoader:
         pages = []
 
         try:
+            for page_num in range(len(pdf)):
+                page = pdf[page_num]
 
-            for page_num in range(
-                len(pdf)
-            ):
+                pix = page.get_pixmap(dpi=300)
 
-                page = pdf[
-                    page_num
-                ]
-
-                pix = page.get_pixmap(
-                    dpi=300
+                image = Image.frombytes(
+                    "RGB",
+                    (pix.width, pix.height),
+                    pix.samples,
                 )
 
-                image = (
-                    Image.frombytes(
-                        "RGB",
-                        [
-                            pix.width,
-                            pix.height,
-                        ],
-                        pix.samples,
-                    )
-                )
-
-                text = (
-                    pytesseract
-                    .image_to_string(
-                        image
-                    )
-                    .strip()
-                )
+                text = pytesseract.image_to_string(image).strip()
 
                 if text:
-
                     pages.append(
                         Document(
                             page_content=text,
                             metadata={
-                                "page":
-                                    page_num
-                                    + 1,
-                                "ocr":
-                                    True,
+                                "page": page_num + 1,
+                                "ocr": True,
                             },
                         )
                     )
@@ -317,9 +261,7 @@ class DocumentLoader:
             logger.info(
                 "ocr_pdf_complete",
                 file=str(path),
-                pages_extracted=len(
-                    pages
-                ),
+                pages_extracted=len(pages),
             )
 
             return pages
@@ -340,9 +282,7 @@ class DocumentLoader:
             Docx2txtLoader,
         )
 
-        loader = Docx2txtLoader(
-            str(path)
-        )
+        loader = Docx2txtLoader(str(path))
 
         return loader.load()
 
@@ -355,15 +295,10 @@ class DocumentLoader:
     ) -> list[Document]:
 
         text = path.read_text(
-            encoding="utf-8",
-            errors="ignore",
+            encoding="utf-8-sig",
         )
 
-        return [
-            Document(
-                page_content=text
-            )
-        ]
+        return [Document(page_content=text)]
 
     # ==================================================
     # Markdown
@@ -377,11 +312,7 @@ class DocumentLoader:
             UnstructuredMarkdownLoader,
         )
 
-        loader = (
-            UnstructuredMarkdownLoader(
-                str(path)
-            )
-        )
+        loader = UnstructuredMarkdownLoader(str(path))
 
         return loader.load()
 
@@ -397,8 +328,6 @@ class DocumentLoader:
             BSHTMLLoader,
         )
 
-        loader = BSHTMLLoader(
-            str(path)
-        )
+        loader = BSHTMLLoader(str(path))
 
         return loader.load()

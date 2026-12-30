@@ -9,15 +9,15 @@ import tempfile
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import AsyncIterator, Optional
+from typing import Annotated
 from uuid import uuid4
 
 from fastapi import (
     FastAPI,
+    File,
     HTTPException,
     Request,
     UploadFile,
-    File,
 )
 from fastapi.middleware.cors import (
     CORSMiddleware,
@@ -55,26 +55,18 @@ logger = get_logger(__name__)
 # ==================================================
 # Global State
 # ==================================================
-embedding_manager: Optional[
-    EmbeddingManager
-] = None
+embedding_manager: EmbeddingManager | None = None
 
-retriever: Optional[
-    HybridRetriever
-] = None
+retriever: HybridRetriever | None = None
 
-rag_chain: Optional[
-    RAGChain
-] = None
+rag_chain: RAGChain | None = None
 
 
 # ==================================================
 # Lifespan
 # ==================================================
 @asynccontextmanager
-async def lifespan(
-    app: FastAPI
-):
+async def lifespan(app: FastAPI):
     """
     Startup / shutdown lifecycle.
     """
@@ -85,46 +77,26 @@ async def lifespan(
 
     setup_logging()
 
-    logger.info(
-        "application_starting"
-    )
+    logger.info("application_starting")
 
     try:
-        embedding_manager = (
-            EmbeddingManager()
-        )
+        embedding_manager = EmbeddingManager()
 
-        index_loaded = (
-            embedding_manager.load()
-        )
+        index_loaded = embedding_manager.load()
 
-        if index_loaded:
+        index = embedding_manager.index
+        if index_loaded and index is not None:
+            retriever = HybridRetriever(embedding_manager)
 
-            retriever = (
-                HybridRetriever(
-                    embedding_manager
-                )
-            )
-
-            rag_chain = (
-                RAGChain(
-                    retriever
-                )
-            )
+            rag_chain = RAGChain(retriever)
 
             logger.info(
                 "rag_chain_ready",
-                vectors=(
-                    embedding_manager
-                    .index
-                    .ntotal
-                ),
+                vectors=index.ntotal,
             )
 
         else:
-            logger.warning(
-                "no_index_found_ingest_documents_first"
-            )
+            logger.warning("no_index_found_ingest_documents_first")
 
     except Exception as e:
         logger.exception(
@@ -134,9 +106,7 @@ async def lifespan(
 
     yield
 
-    logger.info(
-        "application_shutting_down"
-    )
+    logger.info("application_shutting_down")
 
 
 # ==================================================
@@ -146,21 +116,14 @@ settings = get_settings()
 
 app = FastAPI(
     title="RAG Chatbot API",
-    description=(
-        "Production Document Q&A "
-        "with RAG, Hybrid Retrieval, "
-        "and Streaming"
-    ),
+    description=("Production Document Q&A with RAG, Hybrid Retrieval, and Streaming"),
     version=settings.app_version,
     lifespan=lifespan,
 )
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=(
-        settings
-        .cors_origins_list
-    ),
+    allow_origins=(settings.cors_origins_list),
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -170,18 +133,14 @@ app.add_middleware(
 # ==================================================
 # Models
 # ==================================================
-class QueryRequest(
-    BaseModel
-):
+class QueryRequest(BaseModel):
     question: str = Field(
         ...,
         min_length=1,
         max_length=2000,
     )
 
-    session_id: Optional[
-        str
-    ] = None
+    session_id: str | None = None
 
     use_cot: bool = False
     stream: bool = False
@@ -193,30 +152,20 @@ class QueryRequest(
     )
 
 
-class QueryResponse(
-    BaseModel
-):
+class QueryResponse(BaseModel):
     answer: str
     sources: list[dict]
     session_id: str
-    retrieval_scores: list[
-        float
-    ]
+    retrieval_scores: list[float]
     latency_ms: float
 
 
-class IngestRequest(
-    BaseModel
-):
+class IngestRequest(BaseModel):
     directory: str
-    strategy: Optional[
-        str
-    ] = None
+    strategy: str | None = None
 
 
-class HealthResponse(
-    BaseModel
-):
+class HealthResponse(BaseModel):
     status: str
     version: str
     environment: str
@@ -232,39 +181,19 @@ async def add_request_metadata(
     request: Request,
     call_next,
 ):
-    request_id = (
-        str(uuid4())[:8]
-    )
+    request_id = str(uuid4())[:8]
 
-    request.state.request_id = (
-        request_id
-    )
+    request.state.request_id = request_id
 
-    start = (
-        time.perf_counter()
-    )
+    start = time.perf_counter()
 
-    response = await call_next(
-        request
-    )
+    response = await call_next(request)
 
-    latency = (
-        (
-            time.perf_counter()
-            - start
-        )
-        * 1000
-    )
+    latency = (time.perf_counter() - start) * 1000
 
-    response.headers[
-        "X-Request-ID"
-    ] = request_id
+    response.headers["X-Request-ID"] = request_id
 
-    response.headers[
-        "X-Latency-Ms"
-    ] = (
-        f"{latency:.1f}"
-    )
+    response.headers["X-Latency-Ms"] = f"{latency:.1f}"
 
     logger.info(
         "request_completed",
@@ -294,19 +223,9 @@ async def health_check():
         status="healthy",
         version=settings.app_version,
         environment=settings.app_env.value,
-        index_loaded=(
-            embedding_manager
-            is not None
-            and embedding_manager.index
-            is not None
-        ),
+        index_loaded=(embedding_manager is not None and embedding_manager.index is not None),
         vector_count=(
-            embedding_manager.index.ntotal
-            if (
-                embedding_manager
-                and embedding_manager.index
-            )
-            else 0
+            embedding_manager.index.ntotal if (embedding_manager and embedding_manager.index) else 0
         ),
     )
 
@@ -328,41 +247,26 @@ async def query(
     if rag_chain is None:
         raise HTTPException(
             status_code=503,
-            detail=(
-                "RAG engine not initialized. "
-                "Ingest documents first."
-            ),
+            detail=("RAG engine not initialized. Ingest documents first."),
         )
 
-    start = (
-        time.perf_counter()
-    )
+    start = time.perf_counter()
 
     try:
-        result = (
-            await rag_chain.aquery(
-                question=request.question,
-                session_id=request.session_id,
-                use_cot=request.use_cot,
-                top_k=request.top_k,
-            )
+        result = await rag_chain.aquery(
+            question=request.question,
+            session_id=request.session_id,
+            use_cot=request.use_cot,
+            top_k=request.top_k,
         )
 
-        latency = (
-            (
-                time.perf_counter()
-                - start
-            )
-            * 1000
-        )
+        latency = (time.perf_counter() - start) * 1000
 
         return QueryResponse(
             answer=result["answer"],
             sources=result["sources"],
             session_id=result["session_id"],
-            retrieval_scores=result[
-                "retrieval_scores"
-            ],
+            retrieval_scores=result["retrieval_scores"],
             latency_ms=round(
                 latency,
                 1,
@@ -377,16 +281,14 @@ async def query(
 
         raise HTTPException(
             status_code=500,
-            detail=str(e),
-        )
+            detail="Internal server error",
+        ) from e
 
 
 # ==================================================
 # Streaming Query
 # ==================================================
-@app.post(
-    "/api/v1/query/stream"
-)
+@app.post("/api/v1/query/stream")
 async def query_stream(
     request: QueryRequest,
 ):
@@ -394,21 +296,17 @@ async def query_stream(
     if rag_chain is None:
         raise HTTPException(
             status_code=503,
-            detail=(
-                "RAG engine not initialized."
-            ),
+            detail=("RAG engine not initialized."),
         )
 
     async def event_generator():
 
         try:
-            async for token in (
-                rag_chain.astream(
-                    question=request.question,
-                    session_id=request.session_id,
-                    use_cot=request.use_cot,
-                    top_k=request.top_k,
-                )
+            async for token in rag_chain.astream(
+                question=request.question,
+                session_id=request.session_id,
+                use_cot=request.use_cot,
+                top_k=request.top_k,
             ):
                 yield {
                     "event": "token",
@@ -431,9 +329,7 @@ async def query_stream(
                 "data": str(e),
             }
 
-    return EventSourceResponse(
-        event_generator()
-    )
+    return EventSourceResponse(event_generator())
 
 
 # ==================================================
@@ -449,34 +345,18 @@ async def ingest_documents(
     global rag_chain
 
     try:
-        pipeline = (
-            IngestionPipeline(
-                chunking_strategy=request.strategy
-            )
+        pipeline = IngestionPipeline(chunking_strategy=request.strategy)
+
+        stats = pipeline.ingest_directory(
+            request.directory,
+            persist=True,
         )
 
-        stats = (
-            pipeline.ingest_directory(
-                request.directory,
-                persist=True,
-            )
-        )
+        embedding_manager = pipeline.embedding_manager
 
-        embedding_manager = (
-            pipeline.embedding_manager
-        )
+        retriever = HybridRetriever(embedding_manager)
 
-        retriever = (
-            HybridRetriever(
-                embedding_manager
-            )
-        )
-
-        rag_chain = (
-            RAGChain(
-                retriever
-            )
-        )
+        rag_chain = RAGChain(retriever)
 
         return {
             "status": "success",
@@ -491,8 +371,8 @@ async def ingest_documents(
 
         raise HTTPException(
             status_code=500,
-            detail=str(e),
-        )
+            detail="Internal server error",
+        ) from e
 
 
 # ==================================================
@@ -500,8 +380,10 @@ async def ingest_documents(
 # ==================================================
 @app.post("/api/v1/upload")
 async def upload_document(
-    file: UploadFile = File(...)
+    file: Annotated[UploadFile, File()],
 ):
+    global retriever, rag_chain
+
     allowed_types = {
         ".pdf",
         ".docx",
@@ -510,11 +392,15 @@ async def upload_document(
         ".html",
     }
 
-    ext = (
-        Path(file.filename)
-        .suffix
-        .lower()
-    )
+    filename = file.filename
+    if not filename:
+        raise HTTPException(status_code=400, detail="Filename is required")
+
+    manager = embedding_manager
+    if manager is None:
+        raise HTTPException(status_code=503, detail="Embedding manager unavailable")
+
+    ext = Path(filename).suffix.lower()
 
     if ext not in allowed_types:
         raise HTTPException(
@@ -529,29 +415,24 @@ async def upload_document(
             delete=False,
             suffix=ext,
         ) as tmp:
-
             content = await file.read()
             tmp.write(content)
 
             tmp_path = tmp.name
 
-        pipeline = (
-            IngestionPipeline(
-                embedding_manager=embedding_manager
-            )
-        )
+        pipeline = IngestionPipeline(embedding_manager=manager)
 
-        count = (
-            pipeline.ingest_file(
-                tmp_path
-            )
-        )
+        count = pipeline.ingest_file(tmp_path, source_name=filename)
 
-        embedding_manager.save()
+        manager.save()
+
+        if rag_chain is None and manager.index is not None:
+            retriever = HybridRetriever(manager)
+            rag_chain = RAGChain(retriever)
 
         return {
             "status": "success",
-            "file": file.filename,
+            "file": filename,
             "chunks_indexed": count,
         }
 
@@ -563,35 +444,23 @@ async def upload_document(
 
         raise HTTPException(
             status_code=500,
-            detail=str(e),
-        )
+            detail="Internal server error",
+        ) from e
 
     finally:
-        if (
-            tmp_path
-            and os.path.exists(
-                tmp_path
-            )
-        ):
+        if tmp_path and os.path.exists(tmp_path):
             os.unlink(tmp_path)
 
 
 # ==================================================
 # Session
 # ==================================================
-@app.delete(
-    "/api/v1/sessions/{session_id}"
-)
+@app.delete("/api/v1/sessions/{session_id}")
 async def clear_session(
     session_id: str,
 ):
 
-    if (
-        rag_chain
-        and rag_chain.clear_session(
-            session_id
-        )
-    ):
+    if rag_chain and rag_chain.clear_session(session_id):
         return {
             "status": "cleared",
             "session_id": session_id,

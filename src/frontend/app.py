@@ -5,19 +5,17 @@ Production Streamlit frontend for RAG chatbot.
 from __future__ import annotations
 
 import streamlit as st
-
 from api_client import APIClient
-from styles import load_css
 from components import (
+    render_chat_message,
+    render_empty_state,
     render_header,
     render_sidebar_settings,
-    render_uploaded_docs,
-    render_empty_state,
-    render_chat_message,
     render_sources,
     render_status,
+    render_uploaded_docs,
 )
-
+from styles import load_css
 
 # ==========================================================
 # PAGE CONFIG
@@ -57,7 +55,6 @@ client = st.session_state.api_client
 # SIDEBAR
 # ==========================================================
 with st.sidebar:
-
     st.title("Workspace")
 
     try:
@@ -81,40 +78,24 @@ with st.sidebar:
     )
 
     if uploaded_file:
-
-        with st.spinner(
-            "Processing document..."
-        ):
-
+        with st.spinner("Processing document..."):
             try:
-                result = (
-                    client.upload_document(
-                        uploaded_file
-                    )
-                )
+                result = client.upload_document(uploaded_file)
 
-                st.session_state.uploaded_docs.append(
-                    result
-                )
+                st.session_state.uploaded_docs.append(result)
 
-                st.success(
-                    f"Uploaded: {result.get('file')}"
-                )
+                st.success(f"Uploaded: {result.get('file')}")
 
             except Exception as e:
                 st.error(str(e))
 
     st.divider()
 
-    settings = (
-        render_sidebar_settings()
-    )
+    settings = render_sidebar_settings()
 
     st.divider()
 
-    render_uploaded_docs(
-        st.session_state.uploaded_docs
-    )
+    render_uploaded_docs(st.session_state.uploaded_docs)
 
     st.divider()
 
@@ -131,10 +112,7 @@ with st.sidebar:
 # ==========================================================
 render_header()
 
-if (
-    not st.session_state.messages
-    and not st.session_state.uploaded_docs
-):
+if not st.session_state.messages and not st.session_state.uploaded_docs:
     render_empty_state()
 
 
@@ -142,31 +120,21 @@ if (
 # CHAT HISTORY
 # ==========================================================
 for message in st.session_state.messages:
-
     render_chat_message(
         message["role"],
         message["content"],
     )
 
-    if (
-        message["role"]
-        == "assistant"
-        and "sources" in message
-    ):
-        render_sources(
-            message["sources"]
-        )
+    if message["role"] == "assistant" and "sources" in message:
+        render_sources(message["sources"])
 
 
 # ==========================================================
 # USER INPUT
 # ==========================================================
-prompt = st.chat_input(
-    "Ask a question about your documents"
-)
+prompt = st.chat_input("Ask a question about your documents")
 
 if prompt:
-
     st.session_state.messages.append(
         {
             "role": "user",
@@ -180,28 +148,14 @@ if prompt:
 # ==========================================================
 # RESPONSE
 # ==========================================================
-if (
-    st.session_state.messages
-    and st.session_state.messages[-1]["role"]
-    == "user"
-):
+if st.session_state.messages and st.session_state.messages[-1]["role"] == "user":
+    user_prompt = st.session_state.messages[-1]["content"]
 
-    user_prompt = (
-        st.session_state.messages[-1]
-        ["content"]
-    )
-
-    with st.spinner(
-        "Generating response..."
-    ):
-
+    with st.spinner("Generating response..."):
         try:
-
             response = client.query(
                 question=user_prompt,
-                session_id=(
-                    st.session_state.session_id
-                ),
+                session_id=(st.session_state.session_id),
                 top_k=settings["top_k"],
                 stream=settings["stream"],
                 use_cot=settings["use_cot"],
@@ -228,6 +182,4 @@ if (
             st.rerun()
 
         except Exception as e:
-            st.error(
-                f"Query failed: {str(e)}"
-            )
+            st.error(f"Query failed: {e!s}")
